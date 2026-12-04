@@ -1,0 +1,9 @@
+radtune 2
+machine gfx1201-x2-AMD_Radeon_Graphics
+# kernel plugin choice us measured geometry
+gemm_w2a8_nt libr4d mb=0,npw=1,nt=0,sk=1,wv=2 445.953500 2026-12-04T13:43:05Z K=2048 M=128 N=124160 dtype=w2a8 group=128
+gemm_w2a8_nt libr4d mb=0,npw=2,nt=0,sk=4,wv=1 133.531219 2026-12-04T13:41:19Z K=2048 M=32 N=124160 dtype=w2a8 group=128
+gemm_w2a8_nt libr4d mb=0,npw=1,nt=0,sk=1,wv=1 1737.985344 2026-12-04T13:47:39Z K=2048 M=512 N=124160 dtype=w2a8 group=128
+gemm_w2a8_nt libr4d mb=0,npw=1,nt=0,sk=1,wv=2 232.868969 2026-12-04T13:41:56Z K=2048 M=64 N=124160 dtype=w2a8 group=128
+gemm_w2a8_nt libr4d mb=0,npw=2,nt=0,sk=1,wv=1 79.202562 2026-12-04T13:41:01Z K=2048 M=8 N=124160 dtype=w2a8 group=128
+rowtopk_bf16 libr4d nch=0,pt1=2 242.012000 2026-12-04T13:47:40Z M=512 N=124160 R=8 dtype=bf16 vocab_off=0

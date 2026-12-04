@@ -2248,7 +2248,9 @@ extern "C" int r4d_rad_ar_gather_hc_write(const RadArgs* a, RadStream s) {
     const long words16 = (long)(M * n * 2 / 16);
     if (wire == 6) {
         if (!in->locpack) return RAD_E_STATE;
-        int nblocks = cfgv.nblocks > 0 ? cfgv.nblocks : nb_for(words16, R4D_AR_WHT6_NB_CAP);
+        const long pre_inv = r4d_geti_or(a, "pre_inv", 0);
+        int nblocks = cfgv.nblocks > 0 ? cfgv.nblocks
+                                       : nb_for(words16, pre_inv ? ar_coded_nb_cap(M) : R4D_AR_WHT6_NB_CAP);
         if (nblocks > in->max_blocks) nblocks = in->max_blocks;
         const long gate = link_gate(a), early = in->host ? 0L : gate;
         const int rc = r4d_ar_hc_write_wht6(
@@ -2258,7 +2260,8 @@ extern "C" int r4d_rad_ar_gather_hc_write(const RadArgs* a, RadStream s) {
             r4d_addr(ew), r4d_addr(so), sh ? r4d_addr(sh) : 0L, sh ? r4d_addr(sg) : 0L,
             (long)ye_ld, (long)ew_ld, (long)sh_ld, (long)sg_ld, (long)top_k, (long)sig,
             (long)(uintptr_t)s, nblocks, R4D_AR_WHT6_FUSED_THREADS, cfgv.drain, cfgv.acq,
-            early, early ? in->gate_ctr : 0L, in->my_stage);
+            early, early ? in->gate_ctr : 0L, in->my_stage,
+            pre_inv ? r4d_addr(so) : 0L, pre_inv);
         if (rc != 0) return RAD_E_SHAPE;
         return early ? RAD_LINK_ENDED : RAD_OK;
     }

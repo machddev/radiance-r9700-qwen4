@@ -1,0 +1,50 @@
+# Production TP=2 config for Qwen/Qwen4-35B-A3B — Fast vLLM/SGLang FP8-Grade Mode
+# Single-binary toggle: ./deploy/qwen4-35b-a3b-r9700/scripts/run.sh --fast
+# Verified quality: mean top-20 logprob KL = 0.003065 (<= 0.005), 25/25 eval (0 regressions),
+# 0.000000 KL on short prompts (T <= 96). Lossless BF16 KV cache + FP32 GDN state + 100% resident experts.
+server:
+  host: 0.0.0.0
+  port: 8012
+  http-threads: 64
+  radiance-home: ./build/radiance_home_fast
+  kernels: libr4d,libavx,spechub
+  log: info
+
+cards: [0, 1]
+
+models:
+  qwen4-35b-a3b-iq8r:
+    aliases:
+      - qwen4-35b-a3b
+      - qwen4-35b-a3b-fp8
+      - Qwen/Qwen4-35B-A3B
+      - Qwen/Qwen4-35B-A3B-FP8
+    model: ./models/qwen4-35b-a3b-iq8r-opt.rad
+    tp: 2
+    tp-wire: wht6
+    tp-wire-min-kb: 384
+    tp-attn-split: heads
+    kv-cache-dtype: bf16
+    state-cache-dtype: f32
+    ngram-placement: ram
+    embedding-placement: ram
+    vision-tower-placement: ram
+    deterministic: true
+    prefix-resume: exact
+    num-speculative-tokens: 3
+    draft-window: adaptive
+    draft-coupling: off
+    max-model-len: 131072
+    max-num-seqs: 128
+    max-num-batched-tokens: 12288
+    busy-prefill-chunk: off
+    checkpoint-interval: 2048
+    checkpoint-policy: tip-only
+    prefill-span: 4
+    prefill-span-first: on
+    prefill-span-min: 0
+    prefill-tail-snapshot: off
+    prefill-span-pass: step
+    temp: 0.0
+    top-p: 1.0
+    top-k: 1

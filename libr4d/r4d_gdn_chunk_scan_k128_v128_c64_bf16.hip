@@ -234,7 +234,6 @@ __global__ __launch_bounds__(NTHR) void r4d_gdn_chunk_scan_kernel(
       s.gv[tid] = ok ? __expf(gl - ggr) : 0.f;                           // gs
     }
     lds_barrier();                                           // (1)
-    PREFETCH(min(ci + 1, nchunk - 1));       // issue only; consumed next iteration
 
     // ---- U = K@S, O^T = S@Q^T and P^T = K@Q^T share the q and k fragments.
     // Tiles above the diagonal (A is unit lower triangular, sA is masked) are computed anyway:
@@ -410,6 +409,7 @@ __global__ __launch_bounds__(NTHR) void r4d_gdn_chunk_scan_kernel(
       }
     }
 
+    PREFETCH(min(ci + 1, nchunk - 1));       // defer past O/u/p to halve spills
     // ---- S = e^{gl} * S + V'^T @ (gs*K)   (B needs K as [dim][token] -> strided fragT)
     {
       const float ec = __expf(gl);            // gl <= 0: no lam, the decay is already on K

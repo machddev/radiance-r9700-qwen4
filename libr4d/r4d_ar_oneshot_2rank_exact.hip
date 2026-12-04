@@ -1088,8 +1088,7 @@ int r4d_ar_gather_hc_write(long peer_scratch, long my_scratch, long peer_flags, 
   /* Use the inverse table when the LDS table would need more blocks than requested (a prefill
    * chunk, never a decode step); both ranks decide from the same M and n. The block count stays
    * the requested one: at a 2048-row chunk, 48, 96 and 192 blocks are no faster than 24. */
-  const bool by_inv = (pre_inv != 0) || (inv != 0 && nb_min > nb);
-  const int* inv_ptr = pre_inv ? (const int*)sorted : (const int*)inv;
+  const bool by_inv = inv != 0 && (pre_inv || nb_min > nb);
   if (!by_inv && nb < nb_min) nb = nb_min;
   if (nb > n16) nb = n16;
   if (cod && nb > n16 / 32) nb = n16 / 32;
@@ -1126,7 +1125,7 @@ int r4d_ar_gather_hc_write(long peer_scratch, long my_scratch, long peer_flags, 
         inv_, (long long*)gate, (unsigned int*)gate_ctr, stg)
     if (by_inv) {
       if (!pre_inv) r4d_ar_gather_inv_kernel<<<1, 1024, 0, st>>>((int*)inv, (const int*)sorted, G.T);
-      R4D_ARGHWS(2, R4dUnchained, inv_ptr);
+      R4D_ARGHWS(2, R4dUnchained, (const int*)inv);
     } else if (chain) {
       R4D_ARGHWS(1, r4dchain, nullptr);
     } else {
@@ -1143,7 +1142,7 @@ int r4d_ar_gather_hc_write(long peer_scratch, long my_scratch, long peer_flags, 
         inv_, (long long*)gate, (unsigned int*)gate_ctr)
     if (by_inv) {
       if (!pre_inv) r4d_ar_gather_inv_kernel<<<1, 1024, 0, st>>>((int*)inv, (const int*)sorted, G.T);
-      R4D_ARGHWC(2, R4dUnchained, inv_ptr);
+      R4D_ARGHWC(2, R4dUnchained, (const int*)inv);
     } else if (chain) {
       R4D_ARGHWC(1, r4dchain, nullptr);
     } else {
@@ -1163,7 +1162,7 @@ int r4d_ar_gather_hc_write(long peer_scratch, long my_scratch, long peer_flags, 
 #undef R4D_ARGHWR
   } else if (by_inv) {
     if (!pre_inv) r4d_ar_gather_inv_kernel<<<1, 1024, 0, st>>>((int*)inv, (const int*)sorted, G.T);
-    R4D_ARGHW(true, R4dUnchained, inv_ptr);
+    R4D_ARGHW(true, R4dUnchained, (const int*)inv);
   } else if (chain) {
     R4D_ARGHW(false, r4dchain, nullptr);
   } else {

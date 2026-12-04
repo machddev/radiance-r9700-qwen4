@@ -1,0 +1,39 @@
+{
+  "label": "verify_0ulp_oracle",
+  "timestamp": "2026-12-05 04:26:09",
+  "oracle_ok": true,
+  "oracle_max_logprob_diff": 0.0,
+  "oracle_mismatches": [],
+  "decode": {
+    "decode_short_tok_s": 181.93,
+    "decode_short_trials": [
+      182.12,
+      181.93,
+      178.81
+    ],
+    "decode_4k_tok_s": 177.15,
+    "decode_4k_trials": [
+      177.1,
+      177.19
+    ]
+  },
+  "prefill": {
+    "prefill_4k_tok_s": 16626.6,
+    "prefill_4k_ttft_s": 0.287,
+    "prefill_4k_tokens": 4776,
+    "prefill_16k_tok_s": 16614.1,
+    "prefill_16k_ttft_s": 1.135,
+    "prefill_16k_tokens": 18853
+  },
+  "concurrency": {
+    "c1": {
+      "agg_gen_tok_s": 165.1,
+      "agg_total_tok_s": 993.3,
+      "wall_s": 0.775,
+      "median_req_tok_s": 179.8,
+      "p95_ttft_s": 0.068,
+      "total_gen_tokens": 128,
+      "total_prompt_tokens": 642
+    }
+  }
+}

@@ -1,4 +1,5 @@
-# Production TP=2 config for Qwen/Qwen4-35B-A3B (MTP-3 + hybrid 0ULP bf16x12)
+# Production TP=2 config for Qwen/Qwen4-35B-A3B — Strict 0ULP Lossless Mode
+# Single-binary toggle: ./deploy/qwen4-35b-a3b-r9700/scripts/run.sh --0ulp
 # Update `model:` and `radiance-home:` if your paths differ from the repo default.
 server:
   host: 0.0.0.0

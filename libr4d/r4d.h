@@ -369,7 +369,7 @@ int  r4d_ar_hc_write_wht6(long peer_scratch, long my_scratch, long peer_flags, l
                           long irow, long hrow, long ye, long ew, long sorted, long sh, long sg,
                           long ye_ld, long ew_ld, long sh_ld, long sg_ld, long top_k, long sig,
                           long stream, long nblocks, long nthreads, long drain, long acq,
-                          long gate, long gate_ctr, long stage = 0);
+                          long gate, long gate_ctr, long stage = 0, long inv = 0, long pre_inv = 0);
 int  r4d_ar_max_blocks(void);                                   // the two 2-rank kernels
 void r4d_ar_wht6_dims(int* group, int* bits, int* chunk_elems); // rotated-6-bit payload only
 

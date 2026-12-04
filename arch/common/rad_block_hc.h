@@ -137,7 +137,7 @@ struct HyperConn {
         int64_t rows = 0;                                      /* one pass of the block, at most */
     };
     GatherSrc  gsrc{};
-    rad_op     op_ar_gather_write = 0, op_ar_gather_write6 = 0, op_ar_gather_write_inv = 0;
+    rad_op     op_ar_gather_write = 0, op_ar_gather_write6 = 0, op_ar_gather_write_inv = 0, op_ar_gather_write6_inv = 0;
     int64_t    gather_rows = 0, gather_rows6 = 0;
 
     int64_t hn() const { return c.hc * g.n_embd; }
@@ -405,6 +405,20 @@ inline int HyperConn::declare_gather_inv(RadBuilder* b, rad_buf inv_buf) {
         RAD_ARCH_TRY(rad_op_reads (b, op_ar_gather_write_inv, rd, shared ? 8 : 6));
         RAD_ARCH_TRY(rad_op_writes(b, op_ar_gather_write_inv, wr, 2));
     }
+    if (op_ar_gather_write6) {
+        op_ar_gather_write6_inv = RAD_OP(b, "ar_gather_hc_write",
+                                         RAD_PARAMS(RAD_RANGE("M", 1, gather_rows6), RAD_INT("n", g.n_embd),
+                                                    RAD_INT("hc", c.hc), RAD_INT("top_k", gsrc.top_k),
+                                                    RAD_INT("world_size", g.world),
+                                                    RAD_STR("dtype", g.dtype),
+                                                    RAD_STR("act", shared ? "sigmoid" : "none"),
+                                                    RAD_INT("wire", 6), RAD_INT("pre_inv", 1)),
+                                         RAD_NOWEIGHTS);
+        if (op_ar_gather_write6_inv) {
+            RAD_ARCH_TRY(rad_op_reads (b, op_ar_gather_write6_inv, rd, shared ? 8 : 6));
+            RAD_ARCH_TRY(rad_op_writes(b, op_ar_gather_write6_inv, wr, 2));
+        }
+    }
     return RAD_OK;
 }
 
@@ -561,7 +575,8 @@ inline void HyperConn::write(RadCtx* c_, int64_t T, int64_t r0, int64_t rows) co
 inline void HyperConn::write_inv(RadCtx* c_, int64_t T, int64_t r0, int64_t rows, rad_buf inv_buf) const {
     const int64_t k = gsrc.top_k;
     const bool shared = gsrc.sh && gsrc.sg;
-    RAD_ISSUE_N(c_, op_ar_gather_write_inv, rows,
+    const rad_op op = ar_exact_write_takes(g, T) ? op_ar_gather_write_inv : op_ar_gather_write6_inv;
+    RAD_ISSUE_N(c_, op, rows,
                 brows(gsrc.ye, T * k), brow_slice(gsrc.ew, r0, rows, k),
                 brow_slice(inv_buf, r0, rows, k),
                 shared ? brow_slice(gsrc.sh, r0, rows, g.n_embd) : RAD_NONE,

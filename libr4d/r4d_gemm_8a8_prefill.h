@@ -150,13 +150,18 @@ __device__ __forceinline__ void gemm_8a8_prefill_body(
     // issued unconditionally (the last tile's prefetch re-reads the last tile), so the loop has no
     // branch and its waits count exactly; nothing past M is stored.
     const uint32_t sr = tid / 2u, sc = (tid % 2u) * 32u;
-    const uint8_t* const asrc = A + (size_t)min(m0 + sr, M - 1u) * a_ld + sc;
+    const uint32_t arow_c = min(m0 + sr, M - 1u);
+    const uint8_t* const abase = A + (size_t)m0 * a_ld;
+    const uint32_t a_off = (arow_c - m0) * a_ld + sc;
+    const uint8_t* const asrc = abase + a_off;
     // Thread t loads the scale of block row t % 128; both threads of a row write the same value.
-    const float* const ssrc = Sa + (size_t)min(m0 + tid % kPBM, M - 1u) * sa_ld;
+    const float* const sbase = Sa + (size_t)m0 * sa_ld;
+    const uint32_t s_off = (min(m0 + tid % kPBM, M - 1u) - m0) * sa_ld;
+    const float* const ssrc = sbase + s_off;
     // This wave's weight tiles, kTileBytes a 64-k supertile, `ksuper` supertiles a tile row.
     const uint32_t wt0 = n0 / 16u + ww * kPTW;
-    const uint8_t* const wsrc = ROWM ? nullptr
-                                     : W + (size_t)wt0 * ksuper * kTileBytes + lane * kLaneBytes;
+    const uint8_t* const wbase = ROWM ? nullptr : W + (size_t)wt0 * ksuper * kTileBytes;
+    const uint8_t* const wsrc = ROWM ? nullptr : wbase + lane * kLaneBytes;
     const uint32_t wpitch = w_ld ? w_ld : K;
     /* Lane l's 32 fragment bytes of tile i at k0: four 8-byte pieces of row (l & 15), at
      * k0 + (l>>4)*8 + 16t. The same bytes frag_src names, so the MMA sees the fragment tile's A. */

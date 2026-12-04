@@ -175,7 +175,7 @@ void r4d_attn_decode_body(const R4DArgs& a, int splits)
     // Single-wave BF16 tile (NWARPS 1, KVP 1, TILE 16, CTG, !KLDS): load_tr_b128 + single
     // cross-half swap16 transposes 32 dims of V directly in registers with 0 B LDS and 0 spills
     // (replacing 12 KiB sV16 + 64-VGPR vreg[16] + 2 barriers per tile, 0ULP bit-identical).
-    constexpr int VREG1 = (NWARPS == 1 && KVP == 1 && TILE == 16 && CTG && !V4 && !V8 && !KLDS) ? 1 : 0;
+    constexpr int VREG1 = (KVP == 1 && TILE == 16 && CTG && !V4 && !V8 && !KLDS) ? 1 : 0;
     constexpr int GPREV = ((OPT & O_GPREV) && VREGS <= 3 && !V4 && !VREG1) ? 1 : 0;
     constexpr float PSHIFT = D::SHIFT;
     constexpr float PGROW  = D::GROW;

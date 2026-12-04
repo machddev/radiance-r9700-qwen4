@@ -1,0 +1,25 @@
+radtune 2
+machine gfx1201-x2-AMD_Radeon_Graphics
+# kernel plugin choice us measured geometry
+ar_gather_2rank libr4d acq=0,drain=3,nblocks=4,nthreads=1024,ts_min=65536 9.336750 2026-12-04T15:24:53Z dtype=f32 numel=8192 row=16 world_size=2
+ar_oneshot_2rank_exact libr4d acq=0,drain=3,nblocks=16,nthreads=1024,ts_min=0 1383.385708 2026-12-04T15:26:29Z dtype=bf16 exact=1 numel=16777216 world_size=2
+ar_oneshot_2rank_exact libr4d acq=0,drain=3,nblocks=16,nthreads=512,ts_min=131072 51.190917 2026-12-04T15:24:57Z dtype=bf16 exact=1 numel=524288 world_size=2
+ar_oneshot_2rank_exact libr4d acq=0,drain=3,nblocks=4,nthreads=256,ts_min=32768 8.715583 2026-12-04T15:24:54Z dtype=bf16 exact=1 numel=8192 world_size=2
+ar_oneshot_2rank_wht6 libr4d acq=0,drain=3,nblocks=0,nthreads=1024,ts_min=262144 579.020167 2026-12-04T15:27:46Z dtype=bf16 exact=0 min_bytes=393216 numel=16777216 world_size=2
+ar_oneshot_2rank_wht6 libr4d acq=0,drain=3,nblocks=24,nthreads=512,ts_min=65536 30.772250 2026-12-04T15:26:33Z dtype=bf16 exact=0 min_bytes=393216 numel=524288 world_size=2
+ar_oneshot_2rank_wht6 libr4d acq=0,drain=3,nblocks=4,nthreads=1024,ts_min=32768 8.401625 2026-12-04T15:26:30Z dtype=bf16 exact=0 min_bytes=393216 numel=8192 world_size=2
+attn_decode_h256_gqa8_bs4_bf16kv libr4d splits=16 10.496125 2026-12-04T15:21:52Z block_size=4 causal=1 gqa=8 head_dim=256 kv_dtype=bf16 max_ctx=131072 max_seqs=256 n_head=8 q_dtype=bf16 q_len=10 window=0
+attn_decode_h256_gqa8_bs4_bf16kv libr4d splits=16 10.293250 2026-12-04T15:21:52Z block_size=4 causal=1 gqa=8 head_dim=256 kv_dtype=bf16 max_ctx=131072 max_seqs=256 n_head=8 q_dtype=bf16 q_len=16 window=0
+attn_decode_h256_gqa8_bs4_bf16kv libr4d splits=16 9.927125 2026-12-04T15:21:52Z block_size=4 causal=1 gqa=8 head_dim=256 kv_dtype=bf16 max_ctx=131072 max_seqs=256 n_head=8 q_dtype=bf16 q_len=5 window=0
+attn_decode_h256_gqa8_bs4_bf16kv libr4d splits=16 9.962625 2026-12-04T15:21:52Z block_size=4 causal=1 gqa=8 head_dim=256 kv_dtype=bf16 max_ctx=131072 max_seqs=256 n_head=8 q_dtype=bf16 q_len=8 window=0
+attn_decode_h256_gqa8_bs4_bf16kv libr4d splits=8 10.079083 2026-12-04T15:21:52Z block_size=4 causal=1 gqa=8 head_dim=256 kv_dtype=bf16 max_ctx=131072 max_seqs=256 n_head=8 q_dtype=bf16 q_len=9 window=0
+gemm_bf16_nt_m64 libr4d mb=1,npw=1,nt=1,sk=0,wv=2 7.423300 2026-12-04T15:28:07Z K=2048 M=64 N=256 dtype=bf16
+gemm_bf16_nt_m64 libr4d mb=0,npw=4,nt=1,sk=0,wv=1 6.336200 2026-12-04T15:28:06Z K=2048 M=64 N=32 dtype=bf16
+gemm_bf16_nt_m64 libr4d mb=0,npw=4,nt=0,sk=0,wv=4 29.152200 2026-12-04T15:28:07Z K=2048 M=8192 N=32 dtype=bf16
+gemm_bf16_nt_tiled libr4d tile=0 37.716700 2026-12-04T15:28:07Z K=2048 M=2048 N=256 dtype=bf16
+gemm_w2a8_nt libr4d mb=0,npw=1,nt=0,sk=1,wv=1 431.871400 2026-12-04T15:28:50Z K=2048 M=128 N=124160 dtype=w2a8 group=128
+gemm_w2a8_nt libr4d mb=2,npw=2,nt=1,sk=8,wv=2 135.818800 2026-12-04T15:28:15Z K=2048 M=32 N=124160 dtype=w2a8 group=128
+gemm_w2a8_nt libr4d mb=0,npw=1,nt=0,sk=1,wv=2 1661.519800 2026-12-04T15:30:31Z K=2048 M=512 N=124160 dtype=w2a8 group=128
+gemm_w2a8_nt libr4d mb=0,npw=4,nt=0,sk=1,wv=4 245.012200 2026-12-04T15:28:27Z K=2048 M=64 N=124160 dtype=w2a8 group=128
+gemm_w2a8_nt libr4d mb=1,npw=2,nt=0,sk=1,wv=2 81.328800 2026-12-04T15:28:10Z K=2048 M=8 N=124160 dtype=w2a8 group=128
+rowtopk_bf16 libr4d nch=0,pt1=2 259.718542 2026-12-04T15:21:51Z M=512 N=124160 R=8 dtype=bf16 vocab_off=0

@@ -350,7 +350,9 @@ inline int GdnQ::declare(RadBuilder* b, Names& nm, const Geom& geom, const Confi
     /* The conv + recurrent fold. Its window is a register preload, so the band stops at eight
      * tokens per sequence. Optional (no RAD_ARCH_TRY): without it the pair runs. */
     {
-        const int64_t hi = g.max_tok < 8 ? g.max_tok : 8;
+        const bool cr_fast16 = g.max_spec >= 8 && std::getenv("RAD_GDN_FAST16") && std::atoi(std::getenv("RAD_GDN_FAST16")) != 0;
+        const int64_t hi_cap = cr_fast16 ? 16 : 8;
+        const int64_t hi = g.max_tok < hi_cap ? g.max_tok : hi_cap;
         /* The fold's rotated epilogue writes one scale per (row, 128), or per 256 for an IQ8R
          * trunk's codes (ActQ::g8; `group`, stated to that form alone: last, and cut off
          * otherwise), where this rank's value heads pair up. */

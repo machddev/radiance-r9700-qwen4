@@ -1,0 +1,73 @@
+{
+  "pass": true,
+  "mean_kl": 0.003065,
+  "max_kl": 0.208918,
+  "max_kl_limit": 0.005,
+  "prefix_tok_agree_pct": 100.0,
+  "eval_score": 25,
+  "eval_ref_score": 25,
+  "eval_total": 25,
+  "eval_regressions": [],
+  "per_prompt": {
+    "math_proof": {
+      "mean_kl": 0.0,
+      "max_kl": 0.0,
+      "matched_prefix": 24,
+      "total_ref": 24
+    },
+    "code_algo": {
+      "mean_kl": 0.0,
+      "max_kl": 0.0,
+      "matched_prefix": 24,
+      "total_ref": 24
+    },
+    "systems_gpu": {
+      "mean_kl": 0.0,
+      "max_kl": 0.0,
+      "matched_prefix": 24,
+      "total_ref": 24
+    },
+    "reasoning_logic": {
+      "mean_kl": 0.0,
+      "max_kl": 0.0,
+      "matched_prefix": 24,
+      "total_ref": 24
+    },
+    "science_phys": {
+      "mean_kl": 0.0,
+      "max_kl": 0.0,
+      "matched_prefix": 24,
+      "total_ref": 24
+    },
+    "sql_query": {
+      "mean_kl": 0.0,
+      "max_kl": 0.0,
+      "matched_prefix": 24,
+      "total_ref": 24
+    },
+    "finance_calc": {
+      "mean_kl": 0.0,
+      "max_kl": 0.0,
+      "matched_prefix": 24,
+      "total_ref": 24
+    },
+    "c_ub": {
+      "mean_kl": 0.0,
+      "max_kl": 0.0,
+      "matched_prefix": 24,
+      "total_ref": 24
+    },
+    "summary_4k": {
+      "mean_kl": 0.030651,
+      "max_kl": 0.208918,
+      "matched_prefix": 24,
+      "total_ref": 24
+    },
+    "creative_tech": {
+      "mean_kl": 0.0,
+      "max_kl": 0.0,
+      "matched_prefix": 24,
+      "total_ref": 24
+    }
+  }
+}

@@ -748,7 +748,8 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
 
         RadKVGroupDecl sd{};
         sd.kind         = RAD_KV_LINEAR;
-        sd.dtype        = RAD_F32;   /* f16 trades draft acceptance for a sliver of step time */
+        sd.dtype        = ctx->state_dtype == RAD_F16 ? RAD_F16 : RAD_F32;
+        if (sd.dtype == RAD_F16) rad_note(b, "GDN state cache f16 (--state-cache-dtype f16)");
         sd.n_head_kv    = m.gcfg.n_head_v;
         sd.state_dim[0] = m.gcfg.head_v;
         sd.state_dim[1] = m.gcfg.head_k;
@@ -1907,12 +1908,20 @@ static void step_serial(RadCtx* c, const RadBatch* batch, Model& m, const int32_
         if (!e || !*e) return 4;
         if (*e == '0') return 0;
         int v = std::atoi(e);
-        return (v == 8) ? 8 : (v == 4) ? 4 : 2;
+        return (v == 16) ? 16 : (v == 8) ? 8 : (v == 4) ? 4 : 2;
     }();
     static const int flash_ov_ffn = []() {
         const char* e = std::getenv("RAD_FLASH_OVERLAP_FFN");
         if (!e || !*e) return 1;
         return (*e != '0') ? 1 : 0;
+    }();
+    static const int64_t flash_ov_min_t = []() {
+        const char* e = std::getenv("RAD_FLASH_OVERLAP_MIN_T");
+        return (e && *e) ? (int64_t)std::atoll(e) : 5120LL;
+    }();
+    static const int64_t flash_ov_ns4_min_t = []() {
+        const char* e = std::getenv("RAD_FLASH_OVERLAP_NS4_MIN_T");
+        return (e && *e) ? (int64_t)std::atoll(e) : 5120LL;
     }();
     bool qsa_first = true;
     bool mix_read_done = false;
@@ -1956,9 +1965,9 @@ static void step_serial(RadCtx* c, const RadBatch* batch, Model& m, const int32_
             prefetch_beside(c, l.op_pf_router_v && T >= kVerifyRows ? l.op_pf_router_v
                                                                     : l.op_pf_router,
                             l.mlp.w_router, T);
-        if (flash_ov && m.span_on && g.world == 2 && !m.pipe_on && T >= 5120 && batch->ckpt_cut <= 0) {
-            const int ns = (T < 5120) ? 2 : ((flash_ov == 8 && T >= 6144) ? 8 : (flash_ov >= 4 ? 4 : 2));
-            int64_t off[9] = {};
+        if (flash_ov && m.span_on && g.world == 2 && !m.pipe_on && T >= flash_ov_min_t && batch->ckpt_cut <= 0) {
+            const int ns = (T < flash_ov_ns4_min_t) ? 2 : ((flash_ov == 16 && T >= 12288) ? 16 : (((flash_ov >= 8 && T >= 6144) || T >= 12288) ? 8 : (flash_ov >= 4 ? 4 : 2)));
+            int64_t off[17] = {};
             off[0] = 0;
             for (int si = 1; si < ns; ++si) off[si] = ((T * si) / ns) & ~127LL;
             off[ns] = T;
@@ -1983,16 +1992,18 @@ static void step_serial(RadCtx* c, const RadBatch* batch, Model& m, const int32_
         }
         l.mlp.step(c, batch);
         const bool do_ffn_ov = flash_ov && flash_ov_ffn && m.span_on && g.world == 2 && !m.pipe_on &&
-                               T >= 5120 && batch->ckpt_cut <= 0 && !l.proj.op &&
-                               m.op_einv && m.b_einv && l.hc_ffn.op_ar_gather_write_inv &&
-                               l.hc_ffn.takes_gather(T) && ar_exact_write_takes(g, T) &&
+                               T >= flash_ov_min_t && batch->ckpt_cut <= 0 && !l.proj.op &&
+                               m.op_einv && m.b_einv &&
+                               (ar_exact_write_takes(g, T) ? l.hc_ffn.op_ar_gather_write_inv
+                                                           : l.hc_ffn.op_ar_gather_write6_inv) &&
+                               l.hc_ffn.takes_gather(T) &&
                                li + 1 < (int64_t)m.layers.size() && (li + 1) != m.ple_layer;
         if (do_ffn_ov) {
             const Layer& ln = m.layers[(size_t)(li + 1)];
             const int64_t ER_cur = T * m.moecfg.top_k;
             RAD_ISSUE_N(c, m.op_einv, ER_cur, brows(m.b_sorted, ER_cur), brows(m.b_einv, T));
-            const int ns = (T < 5120) ? 2 : ((flash_ov == 8 && T >= 6144) ? 8 : (flash_ov >= 4 ? 4 : 2));
-            int64_t off[9] = {};
+            const int ns = (T < flash_ov_ns4_min_t) ? 2 : ((flash_ov == 16 && T >= 12288) ? 16 : (((flash_ov >= 8 && T >= 6144) || T >= 12288) ? 8 : (flash_ov >= 4 ? 4 : 2)));
+            int64_t off[17] = {};
             off[0] = 0;
             for (int si = 1; si < ns; ++si) off[si] = ((T * si) / ns) & ~127LL;
             off[ns] = T;
@@ -2156,6 +2167,7 @@ static int probe(const RadModelMeta* meta, RadArchProbe* out) {
     /* The gated attention block declares the streamed store and the resolve
      * (rad_block_attn_gated_q.h). */
     out->kv_stream_ok = 1;
+    out->state_f16_ok = 1;
     out->draft_depth = 0;
     if (dflash2_present(meta) && dflash2_depth(meta) > 0)
         out->draft_depth = (int)dflash2_depth(meta);

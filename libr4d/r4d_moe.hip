@@ -705,8 +705,9 @@ struct MoeTab { uint32_t v[4]; };
  * 9-12, uniform grid 8-9. Unconstrained, LLVM 24 spends ~30 more VGPRs on the aligned split-K form
  * for one to three fewer waves (16-52% slower prefill tiles). */
 constexpr uint32_t moe_waves(uint32_t mt, uint32_t ntl, int w4, bool es, bool al, uint32_t fk, bool rs) {
-    return es ? (fk == 256u ? 5u : w4 == 0 ? (rs ? 10u : 11u) : w4 == 1 ? 11u : w4 == 3 ? 9u : 10u)
-         : al ? (mt >= 4u ? 8u : ntl == 16u ? (w4 == 1 ? 12u : 9u) : ntl == 8u ? (w4 <= 1 ? 10u : 9u) : 9u)
+    return es ? (fk == 256u ? (w4 == 0 ? 6u : 5u) : w4 == 0 ? (rs ? 10u : 11u) : w4 == 1 ? 11u : w4 == 3 ? 9u : 10u)
+         : al ? (fk == 256u ? (mt >= 4u ? 4u : 6u)
+                            : (mt >= 4u ? 8u : ntl == 16u ? (w4 == 1 ? 12u : 9u) : ntl == 8u ? (w4 <= 1 ? 10u : 9u) : 9u))
               : (w4 <= 1 ? 9u : 8u);
 }
 
@@ -719,7 +720,7 @@ constexpr uint32_t moe_waves(uint32_t mt, uint32_t ntl, int w4, bool es, bool al
     uint32_t mode, const MoeTab tab
 template <uint32_t MT, uint32_t NTL, uint32_t WGM, uint32_t WGN, int W4 = 0,
           bool ES = false, bool AL = false, bool SK = false, uint32_t FK = kFK, bool UW = false,
-          bool RS = false, bool I8 = false>
+          bool RS = false, bool I8 = false, bool SPK = false>
 __device__ __forceinline__ void moe_gemm_q_body(R4D_MOEGQ_PARAMS) {
     /* `mode`: bit 0 `a_sorted`, bits 1-2 the class shift (1 for two classes, 2 for four), bit 3
      * the activation's scale per 256 of K instead of per 128 (`a_group`: block b reads scale
@@ -867,8 +868,10 @@ __device__ __forceinline__ void moe_gemm_q_body(R4D_MOEGQ_PARAMS) {
     constexpr uint32_t NPT = RS ? kMaxExpert / NTHR : 1;
     static_assert(!RS || (ES && kMaxExpert % NTHR == 0 && FM <= NTHR),
                   "RS is the decode grid's search: the offsets divide over the block's threads");
-    __shared__ uint32_t s_rc[RS ? NTHR / kWave : 1];
-    __shared__ uint32_t s_sel[RS ? 3 : 1];
+    /* Alias run-search scratch onto s_as (dead before the K loop): drops FK=256 LDS
+     * from 21,852 B to 21,824 B (<= 131,072/6), unlocking 6 WGs/WGP = 6 waves/SIMD. */
+    uint32_t* const s_rc  = reinterpret_cast<uint32_t*>(s_as);
+    uint32_t* const s_sel = s_rc + (NTHR / kWave);
     [[maybe_unused]] uint32_t rs_ov[NPT + 1], rs_pm = 0, rs_cnt = 0, rs_inc = 0;
 
     uint32_t live;
@@ -925,7 +928,7 @@ __device__ __forceinline__ void moe_gemm_q_body(R4D_MOEGQ_PARAMS) {
     /* Rows past the live count are dropped slots, zeroed here. No run owns them, so under ES only
      * one of the tile's blocks writes them (identical concurrent writes are still a race). Under AL
      * the tail blocks zeroed them at the map read. */
-    if constexpr (!AL) {
+    if constexpr (!AL && !SPK) {
         if (!ES || jrun == 0)
             for (uint32_t r = (r0 > live ? r0 : live); r < rN; ++r)
                 for (uint32_t c = tid; c < FN && n0 + c < N; c += NTHR)
@@ -980,8 +983,8 @@ __device__ __forceinline__ void moe_gemm_q_body(R4D_MOEGQ_PARAMS) {
         /* The chunked search serves the decode form above kMaxExpert experts (RS's registers are
          * sized for kMaxExpert), walking NTHR experts at a time. r4d_selftest checks it at 640
          * experts against the uniform prefill grid. */
-        __shared__ int32_t  s_run[FM];
-        __shared__ uint32_t s_wc[NTHR / kWave];
+        int32_t*  const s_run = reinterpret_cast<int32_t*>(s_a);
+        uint32_t* const s_wc  = reinterpret_cast<uint32_t*>(s_a + FM * sizeof(int32_t));
         uint32_t nrun = 0;
         for (uint32_t c = 0; c < n_expert && nrun <= jrun; c += NTHR) {
             const uint32_t ce = c + NTHR < n_expert ? c + NTHR : n_expert;
@@ -1070,7 +1073,14 @@ __device__ __forceinline__ void moe_gemm_q_body(R4D_MOEGQ_PARAMS) {
             const uint32_t nr = re - rs;
             for (uint32_t x = tid; x < nr * FN; x += NTHR) {
                 const uint32_t c = x % FN;
-                if (n0 + c < N) Y[(size_t)(rs + x / FN) * y_ld + n0 + c] = 0;
+                if (n0 + c < N) {
+                    if constexpr (SPK) {
+                        float* const P = reinterpret_cast<float*>(const_cast<uint32_t*>(map));
+                        P[((size_t)blockIdx.z * T + (rs + x / FN)) * N + n0 + c] = 0.0f;
+                    } else {
+                        Y[(size_t)(rs + x / FN) * y_ld + n0 + c] = 0;
+                    }
+                }
             }
             rs = re;
             ++run;
@@ -1273,9 +1283,14 @@ __device__ __forceinline__ void moe_gemm_q_body(R4D_MOEGQ_PARAMS) {
                     bpre8[p] = stage8_load_w<UW>(wr + cc + sk, kUL || ok);
             }
         };
+        const uint32_t sp_id  = SPK ? blockIdx.z : 0u;
+        const uint32_t sp_cnt = SPK ? gridDim.z  : 1u;
+        const uint32_t k_sp   = SPK ? (K / sp_cnt) : K;
+        const uint32_t c_beg  = SPK ? sp_id * k_sp : 0u;
+        const uint32_t c_end  = SPK ? c_beg + k_sp : K;
         /* `s_tok` is settled by the barrier above the run loop and never rewritten, so priming
          * before the loop's own barrier is safe. */
-        issue(0u, std::true_type{});
+        issue(c_beg, std::true_type{});
 
         /* The K loop's barriers order LDS only; no thread reads another's global writes inside it.
          * __syncthreads() fences every address space, which on gfx12 waits for the prefetch right
@@ -1289,7 +1304,7 @@ __device__ __forceinline__ void moe_gemm_q_body(R4D_MOEGQ_PARAMS) {
             if constexpr (UW) lds_barrier();
             else __syncthreads();
         };
-        for (uint32_t c0 = 0; c0 < K; c0 += FK) {
+        for (uint32_t c0 = c_beg; c0 < c_end; c0 += FK) {
             kbar();                                /* the previous run's reads are done */
             /* The wait, as a global release fence: the only form of `s_wait_loadcnt 0` the waitcnt
              * pass recognises, so it knows the prefetch has landed. No invalidate (that is the
@@ -1347,7 +1362,7 @@ __device__ __forceinline__ void moe_gemm_q_body(R4D_MOEGQ_PARAMS) {
                         s_ws[h * FN + tid - FM] = (kRowS || tid == FM) ? bscale(pws_v(h)) : 0.0f;
                 }
             }
-            if (c0 + FK < K) issue(c0 + FK, std::false_type{});
+            if (c0 + FK < c_end) issue(c0 + FK, std::false_type{});
             kbar();
 
             if (!wlive) continue;
@@ -1488,7 +1503,12 @@ __device__ __forceinline__ void moe_gemm_q_body(R4D_MOEGQ_PARAMS) {
                     const uint32_t c = (wgn * WN + j) * 16 + frag_c(lane);
                     const uint32_t row = r0 + r;
                     if (r >= FM || row < rs || row >= re || n0 + c >= N) continue;
-                    Y[(size_t)row * y_ld + n0 + c] = f32_to_bf16(out[i][j][t]);
+                    if constexpr (SPK) {
+                        float* const P = reinterpret_cast<float*>(const_cast<uint32_t*>(map));
+                        P[((size_t)sp_id * T + row) * N + n0 + c] = out[i][j][t];
+                    } else {
+                        Y[(size_t)row * y_ld + n0 + c] = f32_to_bf16(out[i][j][t]);
+                    }
                 }
 
         rs = re;
@@ -1504,13 +1524,45 @@ __device__ __forceinline__ void moe_gemm_q_body(R4D_MOEGQ_PARAMS) {
  * chained form (r4d_chain.h), every block waiting before its first read and adding once after
  * its last write. */
 template <uint32_t MT, uint32_t NTL, uint32_t WGM, uint32_t WGN, int W4, bool ES, bool AL, bool SK,
-          uint32_t FK, bool UW, bool RS, bool I8, class CH>
+          uint32_t FK, bool UW, bool RS, bool I8, class CH, bool SPK = false>
 __global__ __launch_bounds__(WGM * WGN * kWave) R4D_WAVES(moe_waves(MT, NTL, W4, ES, AL, FK, RS))
 void moe_gemm_q_kernel(R4D_MOEGQ_PARAMS) {
     if (CH::on) r4d_chain_wait();
-    moe_gemm_q_body<MT, NTL, WGM, WGN, W4, ES, AL, SK, FK, UW, RS, I8>(
+    moe_gemm_q_body<MT, NTL, WGM, WGN, W4, ES, AL, SK, FK, UW, RS, I8, SPK>(
         Aq, As, c_even, c_odd, c_2, c_3, sorted, off, Y, map, T, N, n_expert, top_k, a_ld, as_ld,
         y_ld, mode, tab);
+    if (CH::on) r4d_chain_done();
+}
+
+template <class CH>
+__global__ __launch_bounds__(128)
+void moe_sk_reduce_kernel(const float* __restrict__ P, const int32_t* __restrict__ off,
+                          uint16_t* __restrict__ Y, uint32_t T, uint32_t N, uint32_t y_ld,
+                          uint32_t n_expert, uint32_t nsp) {
+    if (CH::on) r4d_chain_wait();
+    const uint32_t row = blockIdx.x;
+    if (row < T) {
+        const uint32_t live = (uint32_t)off[n_expert];
+        const uint32_t n4 = N >> 2;
+        uint2* const y2 = reinterpret_cast<uint2*>(Y + (size_t)row * y_ld);
+        if (row >= live) {
+            for (uint32_t c4 = threadIdx.x; c4 < n4; c4 += blockDim.x)
+                y2[c4] = make_uint2(0u, 0u);
+        } else {
+            const size_t stride4 = (size_t)T * n4;
+            const float4* const p4 = reinterpret_cast<const float4*>(P) + (size_t)row * n4;
+            for (uint32_t c4 = threadIdx.x; c4 < n4; c4 += blockDim.x) {
+                float4 acc = p4[c4];
+                for (uint32_t s = 1; s < nsp; ++s) {
+                    const float4 v = p4[s * stride4 + c4];
+                    acc.x += v.x; acc.y += v.y; acc.z += v.z; acc.w += v.w;
+                }
+                const uint32_t lo = (uint32_t)f32_to_bf16(acc.x) | ((uint32_t)f32_to_bf16(acc.y) << 16);
+                const uint32_t hi = (uint32_t)f32_to_bf16(acc.z) | ((uint32_t)f32_to_bf16(acc.w) << 16);
+                y2[c4] = make_uint2(lo, hi);
+            }
+        }
+    }
     if (CH::on) r4d_chain_done();
 }
 #undef R4D_MOEGQ_PARAMS
@@ -2706,6 +2758,40 @@ static inline bool r4d_moe_gu_fk256(long long T, bool a_sorted) {
     }
     return T <= kMoeGuFk256Rows<W4>;
 }
+static inline int r4d_moe_dec_sk_env() {
+    static const int v = []() -> int {
+        const char* s = std::getenv("RAD_MOE_DEC_SK");
+        if (s && *s) return std::atoi(s);
+        const char* f = std::getenv("RAD_FAST_MODE");
+        return (f && std::atoi(f) != 0) ? -1 : 0;
+    }();
+    return v;
+}
+static inline long long r4d_moe_dec_sk_max_t() {
+    static const long long v = []() -> long long {
+        const char* s = std::getenv("RAD_MOE_DEC_SK_MAX_T");
+        return (s && *s) ? std::atoll(s) : 160;
+    }();
+    return v;
+}
+static inline int r4d_moe_dec_sk_for(long long T, long long min_k, long long fk) {
+    const int mode = r4d_moe_dec_sk_env();
+    if (mode == 0 || mode == 1 || min_k < 1024 || fk <= 0) return 1;
+    const long long max_t = r4d_moe_dec_sk_max_t();
+    if (T > max_t) return 1;
+    int sk = 1;
+    if (mode > 1) {
+        sk = mode;
+    } else {
+        /* Auto schedule tuned for dual-R9700 64-CU occupancy on K=2048 gate_up decode */
+        if (T <= 16)       sk = 8;
+        else if (T <= 64)  sk = 4;
+        else if (T <= 160) sk = 2;
+        else               sk = 1;
+    }
+    while (sk > 1 && (min_k % (sk * fk) != 0)) sk /= 2;
+    return sk;
+}
 /* The sorted-operand projection's decode kernel and its column tiles per block. The decode form of
  * down (sorted operand, one part, at most kMaxExpert experts) is moe_down_dec_kernel; any other
  * shape takes the (tile, run) form. G follows the routed-row count: one below kMoeDownDecG2Rows,
@@ -3106,19 +3192,76 @@ static int moe_gemm_launch(const RadArgs* a, RadStream stream, int ncls = 2) {
                       : &moe_gemm_q_kernel<1, 4, 1, 4, W4, true, false, false, F, true, false, I8,
                                            R4dUnchained>;
         };
+        bool fk2 = false;
         auto kern = pick(std::integral_constant<uint32_t, kFK>{});
         if constexpr (W4 >= 2 || (W4 == 0 && I8)) {
-            bool fk2 = r4d_moe_gu_fk256<W4, I8>(T, a_sorted);
+            fk2 = r4d_moe_gu_fk256<W4, I8>(T, a_sorted);
             for (int q = 0; q < ncls; ++q) fk2 = fk2 && Kc[q] % (2 * (long long)kBlock) == 0;
             if (fk2) kern = pick(std::integral_constant<uint32_t, 2 * kFK>{});
         }
-        emit_rc = R4D_EMIT(stream, kern,
-                           dim3(tiles * 16u, ny), dim3(4 * kWave), 0,
-                           (const uint8_t*)Aq->data, (const float*)As->data, ce, co, c2, c3,
-                           (const int32_t*)sorted->data, (const int32_t*)off->data,
-                           (uint16_t*)Y->data, nullptr,
-                           (uint32_t)T, (uint32_t)N, (uint32_t)n_expert, (uint32_t)top_k,
-                           (uint32_t)a_ld, (uint32_t)as_ld, (uint32_t)y_ld, mode, tabv);
+        int sk_n = 1;
+        if constexpr (W4 == 0 && I8) {
+            if (!a_sorted && (N % 4 == 0) && (y_ld % 4 == 0) && a->scratch) {
+                long long min_k = Kc[0];
+                for (int q = 1; q < ncls; ++q) if (Kc[q] < min_k) min_k = Kc[q];
+                const long long fk_cur = fk2 ? (2 * (long long)kFK) : (long long)kFK;
+                int cand = r4d_moe_dec_sk_for(T, min_k, fk_cur);
+                while (cand > 1) {
+                    bool ok = true;
+                    for (int q = 0; q < ncls; ++q) if (Kc[q] % (cand * fk_cur) != 0) ok = false;
+                    const int64_t need_b = (int64_t)cand * T * N * (int64_t)sizeof(float);
+                    if (ok && a->scratch_bytes >= need_b) break;
+                    cand /= 2;
+                }
+                if (cand > 1) sk_n = cand;
+            }
+        }
+        if constexpr (W4 == 0 && I8) {
+            if (sk_n > 1) {
+                const int nsp_run = sk_n;
+                auto pick_spk = [&](auto fk) {
+                    constexpr uint32_t F = decltype(fk)::value;
+                    if (chain)
+                        return rs ? &moe_gemm_q_kernel<1, 4, 1, 4, 0, true, false, false, F, true, true, true, r4dchain, true>
+                                  : &moe_gemm_q_kernel<1, 4, 1, 4, 0, true, false, false, F, true, false, true, r4dchain, true>;
+                    return rs ? &moe_gemm_q_kernel<1, 4, 1, 4, 0, true, false, false, F, true, true, true, R4dUnchained, true>
+                              : &moe_gemm_q_kernel<1, 4, 1, 4, 0, true, false, false, F, true, false, true, R4dUnchained, true>;
+                };
+                auto skern = fk2 ? pick_spk(std::integral_constant<uint32_t, 2 * kFK>{})
+                                 : pick_spk(std::integral_constant<uint32_t, kFK>{});
+                emit_rc = R4D_EMIT(stream, skern,
+                                   dim3(tiles * 16u, ny, (unsigned)nsp_run), dim3(4 * kWave), 0,
+                                   (const uint8_t*)Aq->data, (const float*)As->data, ce, co, c2, c3,
+                                   (const int32_t*)sorted->data, (const int32_t*)off->data,
+                                   (uint16_t*)Y->data, (const uint32_t*)a->scratch,
+                                   (uint32_t)T, (uint32_t)N, (uint32_t)n_expert, (uint32_t)top_k,
+                                   (uint32_t)a_ld, (uint32_t)as_ld, (uint32_t)y_ld, mode, tabv);
+                if (emit_rc == RAD_OK) {
+                    auto rkern = chain ? &moe_sk_reduce_kernel<r4dchain> : &moe_sk_reduce_kernel<R4dUnchained>;
+                    emit_rc = R4D_EMIT(stream, rkern,
+                                       dim3((unsigned)T), dim3(128), 0,
+                                       (const float*)a->scratch, (const int32_t*)off->data,
+                                       (uint16_t*)Y->data, (uint32_t)T, (uint32_t)N,
+                                       (uint32_t)y_ld, (uint32_t)n_expert, (uint32_t)nsp_run);
+                }
+            } else {
+                emit_rc = R4D_EMIT(stream, kern,
+                                   dim3(tiles * 16u, ny), dim3(4 * kWave), 0,
+                                   (const uint8_t*)Aq->data, (const float*)As->data, ce, co, c2, c3,
+                                   (const int32_t*)sorted->data, (const int32_t*)off->data,
+                                   (uint16_t*)Y->data, nullptr,
+                                   (uint32_t)T, (uint32_t)N, (uint32_t)n_expert, (uint32_t)top_k,
+                                   (uint32_t)a_ld, (uint32_t)as_ld, (uint32_t)y_ld, mode, tabv);
+            }
+        } else {
+            emit_rc = R4D_EMIT(stream, kern,
+                               dim3(tiles * 16u, ny), dim3(4 * kWave), 0,
+                               (const uint8_t*)Aq->data, (const float*)As->data, ce, co, c2, c3,
+                               (const int32_t*)sorted->data, (const int32_t*)off->data,
+                               (uint16_t*)Y->data, nullptr,
+                               (uint32_t)T, (uint32_t)N, (uint32_t)n_expert, (uint32_t)top_k,
+                               (uint32_t)a_ld, (uint32_t)as_ld, (uint32_t)y_ld, mode, tabv);
+        }
     } else {
         /* The prefill form is run-aligned when map scratch is present, uniform otherwise (e.g. a
          * caller that never asked the scratch hook); the answer is the same.
@@ -3157,9 +3300,55 @@ static int moe_gemm_launch(const RadArgs* a, RadStream stream, int ncls = 2) {
                                (const int32_t*)off->data, (uint32_t)n_expert, (uint32_t)T,
                                (uint32_t)dfm, (uint32_t)dcap, map);
             if (emit_rc != RAD_OK) return emit_rc;
+            /* Optional FK=256 double-K prefill path for W4==0 && I8 (single-pass K=256 down,
+             * half-pass K=2048 gate_up). Mode: 0=off, 1=K==256 single-pass (default), 2=all K%256==0,
+             * 3=all K%256==0 forcing MT=2 (3 WGs/WGP, 6w/SIMD). */
+            static const int pf_fk256 = []() {
+                const char* e = std::getenv("RAD_MOE_PF_FK256");
+                return (e && *e) ? std::atoi(e) : 0;
+            }();
+            bool use_pf_fk256 = false;
+            if constexpr (W4 == 0 && I8) {
+                if (pf_fk256 > 0 && wide_n) {
+                    bool okk = true;
+                    bool all256 = true;
+                    for (int q = 0; q < ncls; ++q) {
+                        okk = okk && (Kc[q] % (2 * (long long)kBlock) == 0);
+                        all256 = all256 && (Kc[q] == 2 * (long long)kBlock);
+                    }
+                    use_pf_fk256 = okk && (pf_fk256 >= 2 || all256);
+                }
+            }
             /* Every aligned instantiation uses UW and issues its first pass at the map read (see
              * the early-weight note at the kernel). */
-            if (dn_wide && dmt == 4) {
+            if (use_pf_fk256) {
+                if constexpr (W4 == 0 && I8) {
+                    if (dmt == 4 && pf_fk256 != 3) {
+                        emit_rc = R4D_EMIT(stream, (moe_gemm_q_kernel<4, kPrefillCols / 16, 2, 4, W4, false, true, true, 2 * kFK, true, false, I8, R4dUnchained>),
+                                   dim3((unsigned)dcap, nyw), dim3(8 * kWave), 0,
+                                   (const uint8_t*)Aq->data, (const float*)As->data, ce, co, c2, c3,
+                                   (const int32_t*)sorted->data, (const int32_t*)off->data,
+                                   (uint16_t*)Y->data, (const uint32_t*)map,
+                                   (uint32_t)T, (uint32_t)N, (uint32_t)n_expert, (uint32_t)top_k,
+                                   (uint32_t)a_ld, (uint32_t)as_ld, (uint32_t)y_ld, mode, tabv);
+                    } else {
+                        /* Re-emit blockmap for FM=32 if dmt was 4 and pf_fk256==3 forced MT=2 */
+                        if (dmt != 2) {
+                            emit_rc = R4D_EMIT(stream, moe_blockmap_kernel<R4dUnchained>, dim3(1), dim3(256), 0,
+                                               (const int32_t*)off->data, (uint32_t)n_expert, (uint32_t)T,
+                                               (uint32_t)kPrefillRows, (uint32_t)cap, map);
+                            if (emit_rc != RAD_OK) return emit_rc;
+                        }
+                        emit_rc = R4D_EMIT(stream, (moe_gemm_q_kernel<kPrefillRows / 16, kPrefillCols / 16, 2, 4, W4, false, true, true, 2 * kFK, true, false, I8, R4dUnchained>),
+                                   dim3((unsigned)cap, nyw), dim3(8 * kWave), 0,
+                                   (const uint8_t*)Aq->data, (const float*)As->data, ce, co, c2, c3,
+                                   (const int32_t*)sorted->data, (const int32_t*)off->data,
+                                   (uint16_t*)Y->data, (const uint32_t*)map,
+                                   (uint32_t)T, (uint32_t)N, (uint32_t)n_expert, (uint32_t)top_k,
+                                   (uint32_t)a_ld, (uint32_t)as_ld, (uint32_t)y_ld, mode, tabv);
+                    }
+                }
+            } else if (dn_wide && dmt == 4) {
                 if constexpr ((W4 == 2 || W4 == 0) && I8)
                     emit_rc = R4D_EMIT(stream, (moe_gemm_q_kernel<4, 2 * kPrefillCols / 16, 2, 8, W4, false, true, true, kFK, true, false, I8, R4dUnchained>),
                                dim3((unsigned)dcap, (unsigned)(N / (2 * kPrefillCols))),
@@ -3245,8 +3434,34 @@ static int64_t moe_gemm_map_scratch(const RadArgs* a) {
     const long long M        = r4d_geti_or(a, "M", 0);
     if (n_expert <= 0 || n_expert > (long long)kMaxExpert || top_k <= 0 || M <= 0) return 0;
     const long long T = M * top_k;
-    if (r4d_moe_decode_band(T, n_expert)) return 0;      /* the (tile, run) grid needs no map */
-    return r4d_blockmap_bytes(r4d_blockmap_cap(T, n_expert, kPrefillRows));
+    int64_t need = r4d_moe_decode_band(T, n_expert)
+                 ? 0
+                 : r4d_blockmap_bytes(r4d_blockmap_cap(T, n_expert, kPrefillRows));
+    const int sk_mode = r4d_moe_dec_sk_env();
+    if (sk_mode != 0 && sk_mode != 1) {
+        const char* ord = r4d_gets(a, "a_order");
+        const bool is_sorted = ord && !std::strcmp(ord, "sorted");
+        if (!is_sorted) {
+            long long N = r4d_geti_or(a, "N", 0);
+            const long long No = r4d_geti_or(a, "N_odd", 0);
+            if (No > N) N = No;
+            const long long K = r4d_geti_or(a, "K", 0);
+            if (N > 0 && K >= 1024) {
+                const long long max_t = std::min(T, r4d_moe_dec_sk_max_t());
+                long long cap_sk_t = 0;
+                if (sk_mode > 1) {
+                    cap_sk_t = (long long)sk_mode * max_t;
+                } else {
+                    cap_sk_t = std::max(8LL * std::min(max_t, 16LL),
+                               std::max(4LL * std::min(max_t, 64LL),
+                                        2LL * std::min(max_t, 160LL)));
+                }
+                const int64_t sk_bytes = (int64_t)cap_sk_t * (int64_t)N * (int64_t)sizeof(float);
+                if (sk_bytes > need) need = sk_bytes;
+            }
+        }
+    }
+    return need;
 }
 
 /* The run map and the decode band for another unit's grouped GEMM over the same sort
