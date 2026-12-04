@@ -1,0 +1,26 @@
+# Hybrid 0ULP lossless recipe for Qwen/Qwen4-35B-A3B-FP8 on dual R9700 (gfx1201, TP=2)
+# - Routed experts, trunk linears, shared experts: rotated int8 (i8a8h, fwht128, group=128, bf16 scale)
+# - PLE key/value & QSA qk projections: 0ULP lossless bf16x12 (fast gemm_bf16x12_nt_*, zero hc_read overhead)
+# - Hyper-connection mixing matrices: native lossless BF16 (fastest at high MCLK with global_load_tr_b128)
+# - lm_head (output.weight): int8 (logits_gemm_i8)
+# - MTP draft head: 2-bit candidate head paired with exact top-8 rerank against output.weight
+# - PLE n-gram table (blk.1.ple_ngram.weight): kept verbatim in host RAM
+
+blk.*.ffn_gate_up_exps.*.weight      rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+blk.*.ffn_down_exps.*.weight         rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+
+blk.*.attn_qg.weight                 rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+blk.*.attn_k.weight                  rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+blk.*.attn_v.weight                  rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+blk.*.attn_output.weight             rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+blk.*.ssm_inz.weight                 rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+blk.*.ssm_out.weight                 rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+blk.*.ffn_gate_up_shexp.weight       rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+blk.*.ffn_down_shexp.weight          rtn  codes=i8 group=128 scale=bf16 transform=fwht128 clamp=sym rule=search
+
+blk.1.ple_key.weight                 bf16x12 esc=0.02
+blk.1.ple_value.weight               bf16x12 esc=0.02
+blk.*.qsa_qk.weight                  bf16x12 esc=0.02
+
+output.weight                        rtn  codes=i8 group=128 scale=bf16 clamp=sym rule=search
+mtp.draft_head.weight                rtn  codes=u2 zero=u8 group=128 scale=f16
