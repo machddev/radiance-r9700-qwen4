@@ -92,6 +92,7 @@
 #include <arch/rad_block_gdn_q.h>
 #include <arch/rad_block_hc.h>
 #include <arch/rad_block_moe_q.h>
+#include "qwen4_dflash2.h"
 #include <arch/rad_block_mtp_hc.h>
 #include <arch/rad_block_ple.h>
 #include <arch/rad_calib_full.h>
@@ -202,7 +203,8 @@ struct Model {
     rad_buf b_ab = 0, b_gq = 0, b_gk = 0, b_gv = 0, b_gdec = 0, b_beta = 0, b_kkt = 0;
 
     /* the routed feed-forward's */
-    rad_buf b_rlogits = 0, b_eids = 0, b_ew = 0, b_sorted = 0, b_eoff = 0, b_ecnt = 0;
+    rad_buf b_rlogits = 0, b_eids = 0, b_ew = 0, b_sorted = 0, b_einv = 0, b_eoff = 0, b_ecnt = 0;
+    rad_op  op_einv = 0;
     rad_buf b_egu = 0, b_edn = 0, b_emoe = 0, b_sgu = 0, b_sout = 0, b_sgate = 0;
     ActQ  a_eff{}, a_sff{};
     /* The rotated codes of the block input, for the routed arm only: `q` and `s` are used and `x`
@@ -220,6 +222,7 @@ struct Model {
      * issued. rad-convert declares at a non-zero max_spec so the container carries everything the
      * model can serve. */
     bool        have_mtp = false;
+    Qwen4Dflash2 df2{};
     MtpHcBlock  mtp{};
     rad_buf     b_mtp_hin = 0, b_mtp_hw = 0, b_mtp_e = 0, b_mtp_hout = 0;
     rad_buf     b_mtp_dq = 0, b_mtp_ds = 0, b_mtp_dsum = 0;
@@ -858,6 +861,10 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
     /* The pipelined step's all-reduces run on the second lane, in place over `x`, so it is the one
      * buffer that lane touches; it is live over the whole program anyway. */
     if (m.pipe_on) RAD_ARCH_TRY(rad_buf_concurrent(b, m.a_x.x));
+    if (m.span_on && g.world == 2 && !m.pipe_on) {
+        RAD_ARCH_TRY(rad_buf_concurrent(b, m.a_x.x));
+        RAD_ARCH_TRY(rad_buf_concurrent(b, m.b_h));
+    }
     /* A transient although only its last entry changes per step: a persistent buffer sits in the
      * fixed region under every transient, and one more alignment unit there moves every
      * activation by 256 bytes, which on Flash-Next at four ranks slows the MoE gather by 73 % and
@@ -867,7 +874,7 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
     /* Under a span every connection reads a step wider than a pass a pass at a time
      * (HyperConn::read_pieces, and the pipelined step's own reads), so the reads are declared no
      * wider than a pass and their scratch is sized for that band. */
-    if (m.span_on) m.hccfg.read_rows = m.piece_rows;
+    if (m.span_on && m.pipe_on) m.hccfg.read_rows = m.piece_rows;
     RAD_ARCH_TRY(m.a_x.declare_qs(b, nm, g, "x", g.n_embd, 0, m.trunk_i8));
     /* The connections write int8 codes themselves when every reader of their codes is an int8
      * linear: the trunk's are, and the routed experts then read the rotated copy or the bf16
@@ -1006,6 +1013,12 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
                          {g.n_layer + 1, m.moecfg.n_expert_all}, RAD_BUF_PERSIST);
     RAD_ARCH_TRY(rad_route_table(b, m.b_ecnt));
     m.b_sorted  = decl_b(b, nm.f("moe_sorted"), RAD_I32,     {ER});
+    if (m.span_on && g.world == 2 && !m.pipe_on) {
+        m.b_einv = decl_b(b, nm.f("moe_inv"), RAD_I32, {T, m.moecfg.top_k});
+        m.op_einv = rw(b, RAD_OP(b, "ar_gather_inv",
+                                 RAD_PARAMS(RAD_RANGE("T", 1, ER)), RAD_NOWEIGHTS),
+                       {m.b_sorted}, {m.b_einv});
+    }
     m.b_egu     = decl_b(b, nm.f("moe_egu"),    g.act_dtype, {ER, 2 * m.moecfg.n_ff_exp});
     m.a_eff.x   = decl_b(b, nm.f("moe_eff"),    g.act_dtype, {ER, m.moecfg.n_ff_exp});
     /* ER rows, not max_tok: an expert plane has one row per (token, slot). declare_qs's default
@@ -1043,6 +1056,14 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
         m.a_sff.q8_rot = m.trunk_rot;
         m.b_sout  = decl_b(b, nm.f("moe_sout"),  g.act_dtype, {T, g.n_embd});
         m.b_sgate = decl_b(b, nm.f("moe_sgate"), g.act_dtype, {T, 1});
+    if (m.span_on && g.world == 2 && !m.pipe_on) {
+        RAD_ARCH_TRY(rad_buf_concurrent(b, m.b_inj));
+        RAD_ARCH_TRY(rad_buf_concurrent(b, m.b_edn));
+        RAD_ARCH_TRY(rad_buf_concurrent(b, m.b_ew));
+        if (m.b_sout)  RAD_ARCH_TRY(rad_buf_concurrent(b, m.b_sout));
+        if (m.b_sgate) RAD_ARCH_TRY(rad_buf_concurrent(b, m.b_sgate));
+        if (m.b_einv)  RAD_ARCH_TRY(rad_buf_concurrent(b, m.b_einv));
+    }
     }
 
     m.b_hout   = decl_b(b, nm.f("hout"),   g.act_dtype, {g.max_logit_rows, g.n_embd});
@@ -1346,6 +1367,7 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
             gs.top_k  = lay.mlp.c.top_k;
             gs.rows   = lay.mlp.c.rows;
             RAD_ARCH_TRY(lay.hc_ffn.declare_gather(b, gs));
+            if (m.b_einv) RAD_ARCH_TRY(lay.hc_ffn.declare_gather_inv(b, m.b_einv));
             lay.mlp.gather_out_rows  = lay.hc_ffn.gather_rows;
             lay.mlp.gather_out_rows6 = lay.hc_ffn.gather_rows6;
         }
@@ -1464,7 +1486,11 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
      * rad-convert declares at a non-zero max_spec). */
     const int64_t nextn = meta_int2(meta, "qwen4exp.mtp_num_hidden_layers",
                                     "mtp_num_hidden_layers", 0);
-    if (nextn > 0 && rad_ctx_draft_head(ctx)) {
+    if (dflash2_present(meta) && ctx->max_spec > 0) {
+        const int64_t vocab_full = g.n_vocab * g.world;
+        RAD_ARCH_TRY(m.df2.declare(b, nm, meta, ctx, g, (int)g.n_layer, (int)g.n_layer,
+                                   m.a_x.x, m.b_h, m.w_tok, m.w_lm_head, vocab_full));
+    } else if (nextn > 0 && rad_ctx_draft_head(ctx)) {
         const char* mpre = "mtp";
         /* Sized at max_tok, not max_logit_rows: the history pass that fills the head's own K and V
          * has one row per token over a whole prefill chunk. */
@@ -1876,13 +1902,28 @@ static void step_serial(RadCtx* c, const RadBatch* batch, Model& m, const int32_
 
     /* The pass's first full-attention layer with an indexer makes what every such layer shares of
      * its step (QsaIndexer::step, `first`). */
+    static const int flash_ov = []() {
+        const char* e = std::getenv("RAD_FLASH_OVERLAP");
+        if (!e || !*e) return 4;
+        if (*e == '0') return 0;
+        int v = std::atoi(e);
+        return (v == 8) ? 8 : (v == 4) ? 4 : 2;
+    }();
+    static const int flash_ov_ffn = []() {
+        const char* e = std::getenv("RAD_FLASH_OVERLAP_FFN");
+        if (!e || !*e) return 1;
+        return (*e != '0') ? 1 : 0;
+    }();
     bool qsa_first = true;
+    bool mix_read_done = false;
     for (int64_t li = 0; li < (int64_t)m.layers.size(); ++li) {
         const Layer& l = m.layers[(size_t)li];
         /* Before the attention connection reads the stream, which is where the reference puts it. */
         if (li == m.ple_layer) m.ple.step(c, batch);
         /* A checkpoint inside the step (RadBatch::ckpt_cut) cuts the reads' pieces there. */
-        l.hc_mix.read_pieces(c, T, batch->ckpt_cut);
+        if (!mix_read_done) l.hc_mix.read_pieces(c, T, batch->ckpt_cut);
+        mix_read_done = false;
+        if (m.df2.on && m.df2.tap_mode == 1 && li > 0) m.df2.tap_x(c, m.a_x.x, T, (int)li - 1);
         /* The calibration taps read the codes the mixer's GEMMs read: its input before it runs,
          * its output projection's input before the feed-forward's connection reuses the pair. */
         if (l.cs_in >= 0) m.calib.tap(c, (size_t)l.cs_in, T);
@@ -1915,13 +1956,66 @@ static void step_serial(RadCtx* c, const RadBatch* batch, Model& m, const int32_
             prefetch_beside(c, l.op_pf_router_v && T >= kVerifyRows ? l.op_pf_router_v
                                                                     : l.op_pf_router,
                             l.mlp.w_router, T);
-        l.hc_mix.write(c, T, 0, T);
-        dbg_resid(c, (int)li, "mix", g.n_embd, m.b_h, m.a_x.x);
-        l.hc_ffn.read_pieces(c, T, batch->ckpt_cut);
+        if (flash_ov && m.span_on && g.world == 2 && !m.pipe_on && T >= 5120 && batch->ckpt_cut <= 0) {
+            const int ns = (T < 5120) ? 2 : ((flash_ov == 8 && T >= 6144) ? 8 : (flash_ov >= 4 ? 4 : 2));
+            int64_t off[9] = {};
+            off[0] = 0;
+            for (int si = 1; si < ns; ++si) off[si] = ((T * si) / ns) & ~127LL;
+            off[ns] = T;
+            rad_lane(c, 1);
+            rad_lane_join(c, 0, 1);
+            l.hc_mix.write(c, T, off[0], off[1] - off[0]);
+            for (int si = 1; si < ns; ++si) {
+                rad_lane(c, 0);
+                rad_lane_join(c, 1, 0);
+                rad_lane(c, 1);
+                l.hc_mix.write(c, T, off[si], off[si + 1] - off[si]);
+                rad_lane(c, 0);
+                l.hc_ffn.read(c, T, off[si - 1], off[si] - off[si - 1]);
+            }
+            rad_lane(c, 0);
+            rad_lane_join(c, 1, 0);
+            l.hc_ffn.read(c, T, off[ns - 1], off[ns] - off[ns - 1]);
+        } else {
+            l.hc_mix.write(c, T, 0, T);
+            dbg_resid(c, (int)li, "mix", g.n_embd, m.b_h, m.a_x.x);
+            l.hc_ffn.read_pieces(c, T, batch->ckpt_cut);
+        }
         l.mlp.step(c, batch);
-        l.hc_ffn.write(c, T, 0, T);
-        /* The request's control vector, on the stream the write just finished. */
-        l.proj.step(c, batch, 0, T);
+        const bool do_ffn_ov = flash_ov && flash_ov_ffn && m.span_on && g.world == 2 && !m.pipe_on &&
+                               T >= 5120 && batch->ckpt_cut <= 0 && !l.proj.op &&
+                               m.op_einv && m.b_einv && l.hc_ffn.op_ar_gather_write_inv &&
+                               l.hc_ffn.takes_gather(T) && ar_exact_write_takes(g, T) &&
+                               li + 1 < (int64_t)m.layers.size() && (li + 1) != m.ple_layer;
+        if (do_ffn_ov) {
+            const Layer& ln = m.layers[(size_t)(li + 1)];
+            const int64_t ER_cur = T * m.moecfg.top_k;
+            RAD_ISSUE_N(c, m.op_einv, ER_cur, brows(m.b_sorted, ER_cur), brows(m.b_einv, T));
+            const int ns = (T < 5120) ? 2 : ((flash_ov == 8 && T >= 6144) ? 8 : (flash_ov >= 4 ? 4 : 2));
+            int64_t off[9] = {};
+            off[0] = 0;
+            for (int si = 1; si < ns; ++si) off[si] = ((T * si) / ns) & ~127LL;
+            off[ns] = T;
+            rad_lane(c, 1);
+            rad_lane_join(c, 0, 1);
+            l.hc_ffn.write_inv(c, T, off[0], off[1] - off[0], m.b_einv);
+            for (int si = 1; si < ns; ++si) {
+                rad_lane(c, 0);
+                rad_lane_join(c, 1, 0);
+                rad_lane(c, 1);
+                l.hc_ffn.write_inv(c, T, off[si], off[si + 1] - off[si], m.b_einv);
+                rad_lane(c, 0);
+                ln.hc_mix.read(c, T, off[si - 1], off[si] - off[si - 1]);
+            }
+            rad_lane(c, 0);
+            rad_lane_join(c, 1, 0);
+            ln.hc_mix.read(c, T, off[ns - 1], off[ns] - off[ns - 1]);
+            mix_read_done = true;
+        } else {
+            l.hc_ffn.write(c, T, 0, T);
+            /* The request's control vector, on the stream the write just finished. */
+            l.proj.step(c, batch, 0, T);
+        }
         dbg_resid(c, (int)li, "ffn", g.n_embd, m.b_h, m.a_x.x);
     }
     m.calib.after_step(c, T);
@@ -1941,6 +2035,11 @@ static void step(RadCtx* c, const RadBatch* batch) {
     /* An MTP pass runs only the head. The trunk already left its wide stream in `h`; the head
      * turns the rows it wants into a draft token or one more position of its own attention
      * history, by the sign of `draft_pass` (rad_block_mtp_hc.h). Zero is a trunk step. */
+    if (batch->draft_pass != 0 && m.df2.on) {
+        if (batch->draft_pass < 0) m.df2.context(c, batch);
+        else                       m.df2.query(c, batch);
+        return;
+    }
     if (batch->draft_pass != 0) {
         if (!m.have_mtp) {
             rad_step_fail(c, "the batch asks for a drafter pass and no drafter is declared: the "
@@ -2058,7 +2157,9 @@ static int probe(const RadModelMeta* meta, RadArchProbe* out) {
      * (rad_block_attn_gated_q.h). */
     out->kv_stream_ok = 1;
     out->draft_depth = 0;
-    if (meta_int2(meta, "qwen4exp.mtp_num_hidden_layers", "mtp_num_hidden_layers", 0) > 0)
+    if (dflash2_present(meta) && dflash2_depth(meta) > 0)
+        out->draft_depth = (int)dflash2_depth(meta);
+    else if (meta_int2(meta, "qwen4exp.mtp_num_hidden_layers", "mtp_num_hidden_layers", 0) > 0)
         out->draft_depth = 3;
     out->shape_probe_ok = 1;      /* declare() writes scratch under shape_probe */
     /* The gated residual applies a control vector after every block's write (HcProject). */

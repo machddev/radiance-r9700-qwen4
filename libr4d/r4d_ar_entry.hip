@@ -1113,6 +1113,26 @@ enum { R4D_AR_CODED_MIN_BYTES = 512 * 1024 };
  * 3% slower at 384 to 512 rows, nothing else). Part of the table's 0.75 and 0.71 is that grid: the
  * plain gather at 192 rows takes 59 us at 24 blocks and 49 at 48, where coding alone gives 0.87. */
 enum { R4D_AR_CODED_NB_CAP = 48, R4D_AR_CODED_THREADS = 1024 };
+static int ar_coded_nb_cap(long long M) {
+    static const int env_v = []() {
+        const char* e = std::getenv("RAD_AR_CODED_NB_CAP");
+        return (e && *e) ? std::atoi(e) : 0;
+    }();
+    if (env_v >= 4 && env_v <= 128) return env_v;
+    /* FlashOverlap v2 runs 2048-row slices on Lane 1 concurrently with hc_read on Lane 0:
+     * 24 blocks x 512 threads saturates PCIe 5.0 x8 P2P while leaving 75% of CUs for Lane 0. */
+    if (M >= 1536 && M <= 2560) return 24;
+    return (int)R4D_AR_CODED_NB_CAP;
+}
+static int ar_coded_threads(long long M) {
+    static const int env_v = []() {
+        const char* e = std::getenv("RAD_AR_CODED_THREADS");
+        return (e && *e) ? std::atoi(e) : 0;
+    }();
+    if (env_v >= 64 && env_v <= 1024) return env_v;
+    if (M >= 1536 && M <= 2560) return 512;
+    return (int)R4D_AR_CODED_THREADS;
+}
 
 static long long ar_coded_min_bytes() { return (long long)R4D_AR_CODED_MIN_BYTES; }
 
@@ -1121,6 +1141,11 @@ static long long ar_coded_min_bytes() { return (long long)R4D_AR_CODED_MIN_BYTES
  * table's bound). Both ranks decide from the same M and n. */
 static long ar_coded(const RadArgs* a, const ArInst* in, long words16) {
     if (in->host || !r4d_ar_coded2_ok(words16, in->slot16, in->my_stage)) return 0;
+    static const int env_off = []() {
+        const char* e = std::getenv("RAD_AR_CODED_OFF");
+        return (e && *e && *e != '0') ? 1 : 0;
+    }();
+    if (env_off) return 0;
     const long long pin = r4d_geti_or(a, "coded", -1);
     if (pin >= 0) return pin != 0;
     return (long long)words16 * 16 >= ar_coded_min_bytes();
@@ -2238,8 +2263,9 @@ extern "C" int r4d_rad_ar_gather_hc_write(const RadArgs* a, RadStream s) {
         return early ? RAD_LINK_ENDED : RAD_OK;
     }
     const long coded = ar_coded(a, in, words16);
+    const long pre_inv = r4d_geti_or(a, "pre_inv", 0);
     int nblocks = cfgv.nblocks > 0 ? cfgv.nblocks
-                                   : nb_for(words16, coded ? R4D_AR_CODED_NB_CAP : in->nb_cap);
+                                   : nb_for(words16, coded ? ar_coded_nb_cap(M) : in->nb_cap);
     if (nblocks > in->max_blocks) nblocks = in->max_blocks;
 
     const long gate = link_gate(a), early = in->host ? 0L : gate;
@@ -2249,9 +2275,9 @@ extern "C" int r4d_rad_ar_gather_hc_write(const RadArgs* a, RadStream s) {
         (long)irow, (long)hrow, r4d_addr(ye), r4d_addr(ew), r4d_addr(so),
         sh ? r4d_addr(sh) : 0L, sh ? r4d_addr(sg) : 0L, (long)ye_ld, (long)ew_ld, (long)sh_ld,
         (long)sg_ld, (long)top_k, (long)sig, (long)(uintptr_t)s, nblocks,
-        coded ? R4D_AR_CODED_THREADS : cfgv.nthreads,
+        coded ? ar_coded_threads(M) : cfgv.nthreads,
         cfgv.drain, cfgv.acq, has_inv ? (long)(uintptr_t)a->scratch : 0L, early,
-        early ? in->gate_ctr : 0L, in->my_stage, (long)r4d_geti_or(a, "chain", 0), coded);
+        early ? in->gate_ctr : 0L, in->my_stage, (long)r4d_geti_or(a, "chain", 0), coded, pre_inv);
     if (rc != 0) return RAD_E_SHAPE;
     return early ? RAD_LINK_ENDED : RAD_OK;
 }
@@ -2374,7 +2400,7 @@ extern "C" int r4d_rad_ar_hc_write(const RadArgs* a, RadStream s) {
     }
     const long coded = ar_coded(a, in, words16);
     int nblocks = cfgv.nblocks > 0 ? cfgv.nblocks
-                                   : nb_for(words16, coded ? R4D_AR_CODED_NB_CAP : in->nb_cap);
+                                   : nb_for(words16, coded ? ar_coded_nb_cap(M) : in->nb_cap);
     if (nblocks > in->max_blocks) nblocks = in->max_blocks;
 
     const long gate = link_gate(a), early = in->host ? 0L : gate;
@@ -2383,10 +2409,20 @@ extern "C" int r4d_rad_ar_hc_write(const RadArgs* a, RadStream s) {
         r4d_ar_hc_write(in->peer_scratch[0], in->my_scratch, in->peer_flags[0], in->my_flags,
                         in->my_seq, in->slot16, r4d_addr(y), r4d_addr(inj), r4d_addr(h),
                         (long)M, (long)n, (long)hc, (long)irow, (long)hrow, (long)(uintptr_t)s,
-                        nblocks, coded ? R4D_AR_CODED_THREADS : cfgv.nthreads, cfgv.drain,
+                        nblocks, coded ? ar_coded_threads(M) : cfgv.nthreads, cfgv.drain,
                         cfgv.acq, early, early ? in->gate_ctr : 0L, in->my_stage,
                         (long)r4d_geti_or(a, "chain", 0), coded));
     return early ? RAD_LINK_ENDED : RAD_OK;
+}
+
+extern "C" int r4d_rad_ar_gather_inv(const RadArgs* a, RadStream s) {
+    const RadTensor* so  = r4d_opt(a, 0);
+    const RadTensor* inv = r4d_opt(a, 1);
+    if (!so || !inv) return RAD_E_INVAL;
+    const long long T = r4d_numel(so);
+    if (T < 1 || r4d_numel(inv) < T) return RAD_E_SHAPE;
+    return r4d_ar_gather_inv(r4d_addr(inv), r4d_addr(so), (long)T, (long)(uintptr_t)s) == 0
+        ? RAD_OK : RAD_E_DEVICE;
 }
 
 /* Four ranks, exact wire only: the wide one-shot with the write as its epilogue. The four-rank

@@ -1060,7 +1060,7 @@ int r4d_ar_gather_hc_write(long peer_scratch, long my_scratch, long peer_flags, 
                            long sh, long sg, long ye_ld, long ew_ld, long sh_ld, long sg_ld,
                            long top_k, long sig, long stream_i, long nblocks, long nthreads,
                            long drain, long acq, long inv, long gate, long gate_ctr, long stage,
-                           long chain, long coded) {
+                           long chain, long coded, long pre_inv) {
   hipStream_t st = (hipStream_t)stream_i;
   if (n <= 0 || M <= 0 || n % 8 || hc < 1 || hrow % 8) return -1;
   if (top_k < 1 || top_k > R4D_ARG_SLOTS) return -2;
@@ -1088,7 +1088,8 @@ int r4d_ar_gather_hc_write(long peer_scratch, long my_scratch, long peer_flags, 
   /* Use the inverse table when the LDS table would need more blocks than requested (a prefill
    * chunk, never a decode step); both ranks decide from the same M and n. The block count stays
    * the requested one: at a 2048-row chunk, 48, 96 and 192 blocks are no faster than 24. */
-  const bool by_inv = inv != 0 && nb_min > nb;
+  const bool by_inv = (pre_inv != 0) || (inv != 0 && nb_min > nb);
+  const int* inv_ptr = pre_inv ? (const int*)sorted : (const int*)inv;
   if (!by_inv && nb < nb_min) nb = nb_min;
   if (nb > n16) nb = n16;
   if (cod && nb > n16 / 32) nb = n16 / 32;
@@ -1124,8 +1125,8 @@ int r4d_ar_gather_hc_write(long peer_scratch, long my_scratch, long peer_flags, 
         n16, (int)n, (int)hc, irow, hrow, (int)slot_stride16, (int)drain, (int)acq, nbw, G,    \
         inv_, (long long*)gate, (unsigned int*)gate_ctr, stg)
     if (by_inv) {
-      r4d_ar_gather_inv_kernel<<<1, 1024, 0, st>>>((int*)inv, (const int*)sorted, G.T);
-      R4D_ARGHWS(2, R4dUnchained, (const int*)inv);
+      if (!pre_inv) r4d_ar_gather_inv_kernel<<<1, 1024, 0, st>>>((int*)inv, (const int*)sorted, G.T);
+      R4D_ARGHWS(2, R4dUnchained, inv_ptr);
     } else if (chain) {
       R4D_ARGHWS(1, r4dchain, nullptr);
     } else {
@@ -1141,8 +1142,8 @@ int r4d_ar_gather_hc_write(long peer_scratch, long my_scratch, long peer_flags, 
         n16, (int)n, (int)hc, irow, hrow, (int)slot_stride16, (int)drain, (int)acq, nbw, G,    \
         inv_, (long long*)gate, (unsigned int*)gate_ctr)
     if (by_inv) {
-      r4d_ar_gather_inv_kernel<<<1, 1024, 0, st>>>((int*)inv, (const int*)sorted, G.T);
-      R4D_ARGHWC(2, R4dUnchained, (const int*)inv);
+      if (!pre_inv) r4d_ar_gather_inv_kernel<<<1, 1024, 0, st>>>((int*)inv, (const int*)sorted, G.T);
+      R4D_ARGHWC(2, R4dUnchained, inv_ptr);
     } else if (chain) {
       R4D_ARGHWC(1, r4dchain, nullptr);
     } else {
@@ -1161,8 +1162,8 @@ int r4d_ar_gather_hc_write(long peer_scratch, long my_scratch, long peer_flags, 
     if (chain) R4D_ARGHWR(r4dchain); else R4D_ARGHWR(R4dUnchained);
 #undef R4D_ARGHWR
   } else if (by_inv) {
-    r4d_ar_gather_inv_kernel<<<1, 1024, 0, st>>>((int*)inv, (const int*)sorted, G.T);
-    R4D_ARGHW(true, R4dUnchained, (const int*)inv);
+    if (!pre_inv) r4d_ar_gather_inv_kernel<<<1, 1024, 0, st>>>((int*)inv, (const int*)sorted, G.T);
+    R4D_ARGHW(true, R4dUnchained, inv_ptr);
   } else if (chain) {
     R4D_ARGHW(false, r4dchain, nullptr);
   } else {

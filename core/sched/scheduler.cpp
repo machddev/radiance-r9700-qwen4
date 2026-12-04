@@ -4318,7 +4318,13 @@ void Scheduler::skip_ckpt_commit(uint64_t seq, int64_t pos) {
 
 const RadBatch* Scheduler::block_context(int step) {
     std::lock_guard<std::mutex> lk(mu_);
+    block_ctx_ran_ = false;
     if (block_.empty()) return nullptr;
+    static const bool skip_gated = [] {
+        const char* e = std::getenv("RAD_DF2_SKIP_GATED_CTX");
+        return !e || !*e || *e != '0';
+    }();
+    if (skip_gated && draft_gate_off_) return nullptr;
 
     block_plan_.reset();
     block_plan_.phase      = RAD_PHASE_DECODE;
@@ -4357,6 +4363,7 @@ const RadBatch* Scheduler::block_context(int step) {
         block_plan_.n_tok += e.n_tokens;
     }
     if (block_plan_.e.empty()) return nullptr;
+    block_ctx_ran_ = true;
     return builder_.build(block_plan_, *kv_, step);
 }
 
@@ -4428,9 +4435,14 @@ void Scheduler::block_end() {
         if (d.slot < 0 || (size_t)d.slot >= reqs_.size() || !reqs_[(size_t)d.slot]) continue;
         SchedReq& s = *reqs_[(size_t)d.slot];
         if (!s.req || s.req->id != d.seq) continue;
-        if (s.draft_hi == 0 && s.draft_lo == 0) s.draft_lo = draft_floor(s, d.ctx_len);
         const int64_t hi = (int64_t)d.ctx_len + d.n_tokens;
-        if (hi > s.draft_hi) s.draft_hi = hi;
+        if (block_ctx_ran_) {
+            if (s.draft_hi == 0 && s.draft_lo == 0) s.draft_lo = draft_floor(s, d.ctx_len);
+            if (hi > s.draft_hi) s.draft_hi = hi;
+        } else {
+            if (hi > s.draft_hi) s.draft_hi = hi;
+            s.draft_lo = s.draft_hi;
+        }
     }
     /* The snapshot ends here: both passes are built, and keeping the rows would keep deferring
      * the release of a request cancelled or reaped while the passes ran. */

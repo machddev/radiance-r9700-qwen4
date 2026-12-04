@@ -667,6 +667,7 @@ private:
     bool          hit_holes_draft_ = true;
     /* --draft-max-lanes: whether the last block_begin found the load above the gate (for the log). */
     bool          draft_gate_off_ = false;
+    bool          block_ctx_ran_ = false;
     /* (sequence, position) checkpoints this step saved without a valid drafter window
      * (skip_ckpt_commit): collect does not commit them. */
     std::vector<std::pair<uint64_t, int64_t>> ckpt_skip_;

@@ -266,7 +266,9 @@ enum {
      * magnitude bit and sign bit, one dword per 32 elements in each bit plane. */
     R4D_DT_MOEW6      = RAD_DT_PLUGIN_BASE + 10,
     /* A bf16x12 weight as the bf16x12 GEMM rows read it: one buffer of four regions, below. */
-    R4D_DT_BF16X12    = RAD_DT_PLUGIN_BASE + 11
+    R4D_DT_BF16X12    = RAD_DT_PLUGIN_BASE + 11,
+    /* A bf16x12 weight in natural row-major K order for hc_read (repacked D nibbles). */
+    R4D_DT_HC_BF16X12 = RAD_DT_PLUGIN_BASE + 12
 };
 
 /* The grouped MoE GEMM's code tables, as the four dwords w4_e4m3's byte permutes read

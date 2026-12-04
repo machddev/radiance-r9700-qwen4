@@ -335,6 +335,7 @@ int main(int argc, char** argv) {
     int      reps = 5, iters = 32;
     int64_t  max_tok = 8192;
     int64_t  max_seqs = 256;
+    int64_t  max_ctx = 0;
     int      tp = 1, spec = -1;          /* -1 = the container's own drafter depth */
     int      kv_dtype = RAD_DT_INVALID;  /* RAD_I8 = the engine's --kv-cache-dtype i8 */
     int      wire_lossy = 0;             /* the engine's --tp-wire wht6 */
@@ -357,6 +358,7 @@ int main(int argc, char** argv) {
         else if (a == "--iters")   iters = (int)num("--iters", 1, INT32_MAX);
         else if (a == "--max-tok") max_tok = num("--max-tok", 1, INT64_MAX);
         else if (a == "--max-seqs") max_seqs = num("--max-seqs", 1, INT64_MAX);
+        else if (a == "--max-ctx") max_ctx = num("--max-ctx", 1, INT64_MAX);
         else if (a == "--tp")      tp   = (int)num("--tp", 1, INT32_MAX);
         else if (a == "--kv-cache-dtype") {
             const char* v = next("--kv-cache-dtype");
@@ -413,7 +415,7 @@ int main(int argc, char** argv) {
      * pay and a drafter decodes speculatively): the verify's tree rows and the wider block are
      * then the graph that is tuned. */
     ctx.draft_tree = ctx.max_spec > 0 && probe.tree_pays != 0;
-    ctx.max_seqs = max_seqs; ctx.max_ctx = meta.n_ctx_train; ctx.scope = "";
+    ctx.max_seqs = max_seqs; ctx.max_ctx = max_ctx > 0 ? max_ctx : meta.n_ctx_train; ctx.scope = "";
 
     /* Peer access, measured before selection, as Engine does: collectives constrain device.p2p
      * (abi/rad_types.h), and with the fact unset neither the peer-to-peer row nor its host-memory

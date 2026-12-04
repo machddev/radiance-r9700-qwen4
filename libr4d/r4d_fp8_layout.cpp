@@ -579,6 +579,135 @@ extern "C" int r4d_rad_unrelayout_hc_e4m3(const RadParam* p, int n_p, int operan
     return rc != RAD_OK ? rc : hcrows_unrelayout(g, src, src_bytes, pl);
 }
 
+/* ---- hc_read mixing matrices in 0ULP lossless bf16x12 (natural row-major K order, repacked D
+ * nibbles so 8 contiguous elements decode in 4 x12_dword<J> instructions). */
+namespace {
+struct HcX12Geom { long long N, K, cap; R4dX12Regions r; };
+
+int hcx12_geom_layout(const RadParam* p, int n_p, int operand, const RadEncoding* enc,
+                      const int* sel, const RadTensor* pl, int n, RadLayout* out, HcX12Geom* gout) {
+    if (!out || !pl) return RAD_E_INVAL;
+    if (operand != HCL_DOWN && operand != HCL_UP) return RAD_E_UNSUPPORTED;
+    const long long n_embd = rad_param_geti(p, n_p, "n", 0);
+    const long long hc     = rad_param_geti(p, n_p, "hc", 0);
+    const long long lr     = rad_param_geti(p, n_p, "lowrank", 0);
+    if (n_embd <= 0 || hc < 2 || lr <= 0) return RAD_E_SHAPE;
+    const long long HN = hc * n_embd;
+    const long long N  = operand == HCL_DOWN ? lr : HN;
+    const long long K  = operand == HCL_DOWN ? HN : lr;
+    if (K % R4D_X12_BLOCK != 0) return RAD_E_SHAPE;
+    if (!enc || !rad_enc_is(enc, "bf16x12") || enc->n_planes != 4) return RAD_E_DTYPE;
+    const long long cap = enc->plane[3].extent[0];
+    if (cap <= 0 || n != 4 || !sel) return RAD_E_SHAPE;
+    for (int i = 0; i < 4; ++i)
+        if (sel[i] != i) return RAD_E_SHAPE;
+    if (!r4d_enc::dims(pl[0], N, K) || !r4d_enc::dims(pl[1], N, K) ||
+        !r4d_enc::dims(pl[2], N, K / R4D_X12_BLOCK) || !r4d_enc::dims(pl[3], cap, R4D_X12_BLOCK))
+        return RAD_E_SHAPE;
+    const R4dX12Regions r = r4d_x12_regions(N, K, cap);
+    ffill(out, "r4d.hc.bf16x12", R4D_DT_HC_BF16X12, N, K, r.bytes);
+    if (gout) *gout = { N, K, cap, r };
+    return RAD_OK;
+}
+}  /* namespace */
+
+extern "C" int r4d_rad_layout_hc_x12(const RadParam* p, int n_p, int operand,
+                                     const RadEncoding* enc, const int* sel,
+                                     const RadTensor* pl, int n, RadLayout* out) {
+    return hcx12_geom_layout(p, n_p, operand, enc, sel, pl, n, out, nullptr);
+}
+
+extern "C" int r4d_rad_relayout_hc_x12(const RadParam* p, int n_p, int operand,
+                                       const RadEncoding* enc, const int* sel,
+                                       const RadTensor* pl, int n, void* dst, int64_t dst_bytes) {
+    RadLayout L;
+    HcX12Geom g;
+    const int rc = hcx12_geom_layout(p, n_p, operand, enc, sel, pl, n, &L, &g);
+    if (rc != RAD_OK) return rc;
+    if (dst_bytes != g.r.bytes || !pl[0].data || !pl[1].data || !pl[2].data || !pl[3].data)
+        return RAD_E_SHAPE;
+    std::memset(dst, 0, (size_t)dst_bytes);
+    uint8_t* const base = (uint8_t*)dst;
+    uint8_t* const sm_out = base + g.r.sm;
+    uint8_t* const d_out  = base + g.r.d;
+    uint8_t* const e_out  = base + g.r.e;
+    uint8_t* const esc_out = base + g.r.esc;
+
+    const uint8_t* const sm_in = (const uint8_t*)pl[0].data;
+    const uint8_t* const d_in  = (const uint8_t*)pl[1].data;
+    const uint8_t* const e_in  = (const uint8_t*)pl[2].data;
+    const uint8_t* const esc_in = (const uint8_t*)pl[3].data;
+
+    std::memcpy(sm_out, sm_in, (size_t)(g.N * g.K));
+    std::memcpy(e_out, e_in, (size_t)(g.N * (g.K / R4D_X12_BLOCK)));
+    std::memcpy(esc_out, esc_in, (size_t)(g.cap * R4D_X12_BLOCK * 2));
+
+    const long long nb = g.K / R4D_X12_BLOCK;
+    for (long long r = 0; r < g.N; ++r) {
+        const uint8_t* const erow = e_in + r * nb;
+        const uint8_t* const di_row = d_in + r * (g.K / 2);
+        uint32_t* const do_row = (uint32_t*)(d_out + r * (g.K / 2));
+        for (long long b = 0; b < nb; ++b) {
+            if (erow[b] == 0xFFu) {
+                uint32_t idx = 0;
+                std::memcpy(&idx, di_row + b * 16, 4);
+                for (int q = 0; q < 4; ++q) do_row[b * 4 + q] = idx;
+            } else {
+                for (int q = 0; q < 4; ++q) {
+                    const uint8_t* const s4 = di_row + b * 16 + q * 4;
+                    const uint32_t n0 = s4[0] & 0xFu, n1 = s4[0] >> 4;
+                    const uint32_t n2 = s4[1] & 0xFu, n3 = s4[1] >> 4;
+                    const uint32_t n4 = s4[2] & 0xFu, n5 = s4[2] >> 4;
+                    const uint32_t n6 = s4[3] & 0xFu, n7 = s4[3] >> 4;
+                    do_row[b * 4 + q] = n0 | (n2 << 4) | (n4 << 8) | (n6 << 12)
+                                      | (n1 << 16) | (n3 << 20) | (n5 << 24) | (n7 << 28);
+                }
+            }
+        }
+    }
+    return RAD_OK;
+}
+
+extern "C" int r4d_rad_unrelayout_hc_x12(const RadParam* p, int n_p, int operand,
+                                         const RadEncoding* enc, const int* sel, const void* src,
+                                         int64_t src_bytes, const RadTensor* pl, int n) {
+    RadLayout L;
+    HcX12Geom g;
+    const int rc = hcx12_geom_layout(p, n_p, operand, enc, sel, pl, n, &L, &g);
+    if (rc != RAD_OK) return rc;
+    if (src_bytes != g.r.bytes || !pl[0].data || !pl[1].data || !pl[2].data || !pl[3].data)
+        return RAD_E_SHAPE;
+    const uint8_t* const base = (const uint8_t*)src;
+    std::memcpy(pl[0].data, base + g.r.sm, (size_t)(g.N * g.K));
+    std::memcpy(pl[2].data, base + g.r.e, (size_t)(g.N * (g.K / R4D_X12_BLOCK)));
+    std::memcpy(pl[3].data, base + g.r.esc, (size_t)(g.cap * R4D_X12_BLOCK * 2));
+    const uint8_t* const e_in = base + g.r.e;
+    const uint8_t* const d_in = base + g.r.d;
+    uint8_t* const d_out = (uint8_t*)pl[1].data;
+    const long long nb = g.K / R4D_X12_BLOCK;
+    for (long long r = 0; r < g.N; ++r) {
+        const uint8_t* const erow = e_in + r * nb;
+        const uint32_t* const di_row = (const uint32_t*)(d_in + r * (g.K / 2));
+        uint8_t* const do_row = d_out + r * (g.K / 2);
+        for (long long b = 0; b < nb; ++b) {
+            if (erow[b] == 0xFFu) {
+                std::memset(do_row + b * 16, 0, 16);
+                std::memcpy(do_row + b * 16, &di_row[b * 4], 4);
+            } else {
+                for (int q = 0; q < 4; ++q) {
+                    const uint32_t dw = di_row[b * 4 + q];
+                    uint8_t* const s4 = do_row + b * 16 + q * 4;
+                    s4[0] = (uint8_t)((dw & 0xFu) | (((dw >> 16) & 0xFu) << 4));
+                    s4[1] = (uint8_t)(((dw >> 4) & 0xFu) | (((dw >> 20) & 0xFu) << 4));
+                    s4[2] = (uint8_t)(((dw >> 8) & 0xFu) | (((dw >> 24) & 0xFu) << 4));
+                    s4[3] = (uint8_t)(((dw >> 12) & 0xFu) | (((dw >> 28) & 0xFu) << 4));
+                }
+            }
+        }
+    }
+    return RAD_OK;
+}
+
 extern "C" int r4d_rad_layout_mtp_e4m3(const RadParam* p, int n_p, int operand,
                                            const RadEncoding* enc, const int* sel,
                                            const RadTensor* pl, int n, RadLayout* out) {

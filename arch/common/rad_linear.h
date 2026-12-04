@@ -1477,14 +1477,15 @@ inline int LinearQ::declare(RadBuilder* b, Names& nm, const Geom& g, const char*
      * bf16-read view of its planes. */
     const bool view = plain_bf16_view && known && !plain && lora_plain_view_enc(enc) &&
                       lora_plain_view_src(src);
-    bf16 = plain || (g.w_bf16 && !quant) || view;
+    const bool x12 = known && rad_enc_is(&enc, "bf16x12") && enc.n_planes > 0;
+    bf16 = plain || x12 || (g.w_bf16 && !quant) || view;
     if (bf16) {
         if (stored) {
             fprintf(stderr, "radiance: '%s' views '%s', which only a block-fp8 linear "
                             "may\n", wn, stored);
             return RAD_E_INVAL;
         }
-        if (known && !plain && !view) {
+        if (known && !plain && !view && !x12) {
             char en[256];
             rad_enc_format(&enc, en, sizeof en);
             fprintf(stderr, "radiance: '%s' is %s, but this linear runs as a plain bf16 GEMM "
@@ -1506,12 +1507,14 @@ inline int LinearQ::declare(RadBuilder* b, Names& nm, const Geom& g, const char*
          * plain bf16, the form the core's LoRA pools and weight_share expect (lora.cpp). */
         w = view ? decl_view(b, wn, nullptr, "codes,scale", RAD_I8, { N, K }, access, shard, grp,
                              rp.w, rp.n)
-                 : decl_w_n(b, wn, RAD_BF16, { N, K }, access, shard, grp, 0, rp.w, rp.n);
+                 : decl_w_n(b, wn, x12 ? enc.plane[0].dtype : (uint32_t)RAD_BF16, { N, K },
+                            access, shard, grp, 0, rp.w, rp.n);
         if (!w) return RAD_E_INVAL;
         if (span_hi > 0) RAD_ARCH_TRY(rad_weight_shard_span(b, w, span_lo, span_hi));
         op = rw(b, RAD_OP(b, "gemm_nt",
                    RAD_PARAMS(RAD_RANGE("M", 1, max_rows > 0 ? max_rows : g.max_tok),
-                              RAD_INT("N", N), RAD_INT("K", K), RAD_STR("dtype", g.dtype)),
+                              RAD_INT("N", N), RAD_INT("K", K),
+                              RAD_STR("dtype", x12 ? "bf16x12" : g.dtype)),
                    RAD_WEIGHTS(w)),
                { a.x }, { y });
         return op ? RAD_OK : RAD_E_INVAL;

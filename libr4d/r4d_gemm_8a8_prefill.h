@@ -216,15 +216,12 @@ __device__ __forceinline__ void gemm_8a8_prefill_body(
         if (half == kTPB - 1u) scn = ssrc[min(kb + 2u, nkb - 1u)];
 #pragma unroll
         for (uint32_t ks = 0; ks < kPFK / kK; ++ks) {
-            i2v bf[kPTA];
 #pragma unroll
-            for (uint32_t j = 0; j < kPTA; ++j) bf[j] = frag<kPFK>(s_a[half % 2u], arow + j * 16u, ks * kK, lane);
+            for (uint32_t j = 0; j < kPTA; ++j) {
+                const i2v bf = frag<kPFK>(s_a[half % 2u], arow + j * 16u, ks * kK, lane);
 #pragma unroll
-            for (uint32_t i = 0; i < kPTW; ++i) {
-                const i2v af = frag_of(cur[i], ks);
-#pragma unroll
-                for (uint32_t j = 0; j < kPTA; ++j)
-                    raw[i][j] = mma_i8(af, bf[j],
+                for (uint32_t i = 0; i < kPTW; ++i)
+                    raw[i][j] = mma_i8(frag_of(cur[i], ks), bf,
                                         (half == 0u && ks == 0u) ? rb_first<RB>() : raw[i][j]);
             }
         }
@@ -246,25 +243,6 @@ __device__ __forceinline__ void gemm_8a8_prefill_body(
 #pragma unroll
             for (uint32_t i = 0; i < kPTW; ++i)
                 wb[i] = bscale(Sw[((size_t)(wt0 + i) * nkb + kb) * 16u + (lane >> 4) * 8u]);
-        } else {
-#pragma unroll
-            for (uint32_t i = 0; i < kPTW; ++i) {
-                if constexpr (ROWM) {
-                    /* Eight bf16 scales, one a row, packed as the tile-major uint4 the fold reads. */
-                    const uint32_t row0 = n0 + (ww * kPTW + i) * 16u + (lane >> 4) * 8u;
-                    uint32_t pack[4];
-#pragma unroll
-                    for (uint32_t t = 0; t < 4; ++t) {
-                        const uint16_t s0 = Sw[(size_t)(row0 + 2u * t) * sw_ld + kb];
-                        const uint16_t s1 = Sw[(size_t)(row0 + 2u * t + 1u) * sw_ld + kb];
-                        pack[t] = (uint32_t)s0 | ((uint32_t)s1 << 16);
-                    }
-                    w8[i] = make_uint4(pack[0], pack[1], pack[2], pack[3]);
-                } else {
-                    w8[i] = *(const uint4*)(Sw + ((size_t)(wt0 + i) * nkb + kb) * 16u +
-                                            (lane >> 4) * 8u);
-                }
-            }
         }
         tile(kb, 0u, w0, w1);
         tile(kb, 1u, w1, w0);
@@ -288,28 +266,51 @@ __device__ __forceinline__ void gemm_8a8_prefill_body(
                     for (uint32_t j = 0; j < kPTA; ++j) corr[i][j] = 0.0f;
             }
         }
+        if constexpr (RB != 0) {
 #pragma unroll
-        for (uint32_t j = 0; j < kPTA; ++j) {
-            const float as = s_as[kb % 2u][arow + j * 16u + frag_c(lane)];
-            if constexpr (RB == 32) corr[0][j] = __builtin_fmaf(ws, as, corr[0][j]);
+            for (uint32_t j = 0; j < kPTA; ++j) {
+                const float as = s_as[kb % 2u][arow + j * 16u + frag_c(lane)];
+                if constexpr (RB == 32) corr[0][j] = __builtin_fmaf(ws, as, corr[0][j]);
 #pragma unroll
-            for (uint32_t i = 0; i < kPTW; ++i) {
-                if constexpr (RB != 0) {
+                for (uint32_t i = 0; i < kPTW; ++i) {
                     const float sb = (RB == 8 ? wb[i] : ws) * as;
                     if constexpr (RB == 8) corr[i][j] += sb;
 #pragma unroll
                     for (uint32_t t = 0; t < 8; ++t)
                         out[i][j][t] = __builtin_fmaf(raw[i][j][t], sb, out[i][j][t]);
-                    continue;
                 }
-                float s[8];
-                const uint32_t d[4] = { w8[i].x, w8[i].y, w8[i].z, w8[i].w };
+            }
+        } else {
+            (void)w8;
 #pragma unroll
-                for (uint32_t t = 0; t < 8; ++t)
-                    s[t] = as * bscale((uint16_t)(d[t / 2] >> (16 * (t % 2))));
+            for (uint32_t i = 0; i < kPTW; ++i) {
+                uint4 wi;
+                if constexpr (ROWM) {
+                    const uint32_t row0 = n0 + (ww * kPTW + i) * 16u + (lane >> 4) * 8u;
+                    uint32_t pack[4];
 #pragma unroll
-                for (uint32_t t = 0; t < 8; ++t)
-                    out[i][j][t] = __builtin_fmaf(acc_i32(raw[i][j][t]), s[t], out[i][j][t]);
+                    for (uint32_t t = 0; t < 4; ++t) {
+                        const uint16_t s0 = Sw[(size_t)(row0 + 2u * t) * sw_ld + kb];
+                        const uint16_t s1 = Sw[(size_t)(row0 + 2u * t + 1u) * sw_ld + kb];
+                        pack[t] = (uint32_t)s0 | ((uint32_t)s1 << 16);
+                    }
+                    wi = make_uint4(pack[0], pack[1], pack[2], pack[3]);
+                } else {
+                    wi = *(const uint4*)(Sw + ((size_t)(wt0 + i) * nkb + kb) * 16u +
+                                         (lane >> 4) * 8u);
+                }
+                const uint32_t d[4] = { wi.x, wi.y, wi.z, wi.w };
+#pragma unroll
+                for (uint32_t j = 0; j < kPTA; ++j) {
+                    const float as = s_as[kb % 2u][arow + j * 16u + frag_c(lane)];
+#pragma unroll
+                    for (uint32_t t = 0; t < 4; ++t) {
+                        const float s0 = as * bscale((uint16_t)(d[t] & 0xffffu));
+                        const float s1 = as * bscale((uint16_t)(d[t] >> 16));
+                        out[i][j][2 * t]     = __builtin_fmaf(acc_i32(raw[i][j][2 * t]),     s0, out[i][j][2 * t]);
+                        out[i][j][2 * t + 1] = __builtin_fmaf(acc_i32(raw[i][j][2 * t + 1]), s1, out[i][j][2 * t + 1]);
+                    }
+                }
             }
         }
     }
