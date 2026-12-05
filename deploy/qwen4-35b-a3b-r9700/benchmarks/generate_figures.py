@@ -2,7 +2,7 @@
 """Generate publication-grade (300 DPI) benchmark figures for Qwen4-35B-A3B on 2x AMD R9700.
 
 Produces 5 figures in ./figures/:
-  fig1_context_scaling.png         — Prefill & Decode scaling from 0.6K to 124K tokens (4 modes)
+  fig1_context_scaling.png         — Prefill & Decode scaling from 0.6K to 1M tokens (12 doubling steps, 4 modes)
   fig2_concurrency_pareto.png      — C=1..128 aggregate throughput & throughput-latency Pareto frontier
   fig3_domain_workloads.png        — Real-world 5-domain single-stream decode throughput
   fig4_optimization_impact.png     — Baseline vs --0ulp vs --fast vs --dflash2 speedup comparison
@@ -21,16 +21,16 @@ DATA = ROOT / "data"
 FIGS = ROOT / "figures"
 FIGS.mkdir(parents=True, exist_ok=True)
 
-# Load benchmark JSONs (v2 refreshed across all 4 modes after Phase 2-4 zero-spill & kernel overhaul)
+# Load refreshed 1M + v3 benchmark JSONs (RAD_FLASH_OVERLAP=0, 1384 MHz MCLK)
 mtp3      = json.loads((DATA / "mtp3.json").read_text())
 fast_mtp3 = json.loads((DATA / "fast_mtp3.json").read_text())
 nospec    = json.loads((DATA / "nospec.json").read_text())
 dflash2   = json.loads((DATA / "dflash2.json").read_text())
 base      = json.loads((DATA / "00_baseline.json").read_text())
-final_0u  = json.loads((DATA / "final_0ulp_v2.json").read_text())
-final_fst = json.loads((DATA / "final_fast_v2.json").read_text())
-final_df2 = json.loads((DATA / "final_dflash2_v2.json").read_text())
-qg_fast   = json.loads((DATA / "final_fast_v2_quality.json").read_text())
+final_0u  = json.loads((DATA / "final_0ulp_v3.json").read_text())
+final_fst = json.loads((DATA / "final_fast_v3.json").read_text())
+final_df2 = json.loads((DATA / "final_dflash2_v3.json").read_text())
+qg_fast   = json.loads((DATA / "final_fast_v3_quality.json").read_text())
 KL_FAST   = qg_fast["mean_kl"]
 
 # Publication styling (MLSys / OSDI / NeurIPS inspired)
@@ -44,12 +44,12 @@ plt.rcParams.update({
     "axes.labelweight": "semibold",
     "axes.edgecolor": "#3A414D",
     "axes.linewidth": 0.85,
-    "xtick.labelsize": 8.8,
+    "xtick.labelsize": 8.4,
     "ytick.labelsize": 8.8,
     "xtick.color": "#2A303B",
     "ytick.color": "#2A303B",
     "text.color": "#1A1D23",
-    "legend.fontsize": 8.4,
+    "legend.fontsize": 8.3,
     "legend.frameon": True,
     "legend.facecolor": "#FFFFFF",
     "legend.edgecolor": "#D5DBE3",
@@ -65,8 +65,6 @@ C_NOSPEC = "#2B5B84"  # Steel blue (exact 0ULP no-spec)
 C_MTP3   = "#D95F02"  # Vermilion orange (MTP-3 strict 0ULP)
 C_DF2    = "#009E73"  # Emerald teal (DFlash2)
 C_FAST   = "#7B2CBF"  # Vivid royal violet (--fast vLLM/SGLang FP8-grade)
-C_REJECT = "#C83E3B"  # Crimson (rejected by quality/speed gate)
-C_PASS   = "#1E8E5A"  # Deep green (verified winner)
 GRID_CLR = "#E3E7EE"
 
 
@@ -81,114 +79,144 @@ def style_ax(ax, ygrid=True, xgrid=False):
     ax.tick_params(direction="out", length=4, width=0.8)
 
 
+def fmt_ctx_label(pt: int) -> str:
+    if pt >= 950_000:
+        return "1M"
+    if pt >= 490_000:
+        return "512K"
+    if pt >= 245_000:
+        return "256K"
+    if pt >= 120_000:
+        return "128K"
+    if pt >= 10_000:
+        return f"{round(pt/1000)}K"
+    if pt < 900:
+        return "0.6K"
+    return f"{pt/1000:.1f}K"
+
+
 # =============================================================================
-# FIGURE 1: Context-Length Scaling (0.6K -> 124K Tokens, 4 Modes)
+# FIGURE 1: Context-Length Scaling (0.6K -> 1M Tokens, 12 Doubling Steps, 4 Modes)
 # =============================================================================
 def make_fig1():
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.2, 5.4))
-    fig.subplots_adjust(left=0.068, right=0.978, top=0.81, bottom=0.145, wspace=0.22)
+    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.8, 5.5))
+    fig.subplots_adjust(left=0.062, right=0.982, top=0.81, bottom=0.145, wspace=0.20)
 
     series = [
-        ("No-Spec (Exact 0ULP)",                 nospec["context_scaling"],    C_NOSPEC, "o", "--", 2.2),
+        ("No-Spec (Exact 0ULP)",                 nospec["context_scaling"],    C_NOSPEC, "o", "--", 2.0),
         ("MTP-3 (--0ulp Lossless)",              mtp3["context_scaling"],      C_MTP3,   "s", "-",  2.3),
         ("MTP-3 (--fast, KL=%.4f)" % KL_FAST,    fast_mtp3["context_scaling"], C_FAST,   "D", "-",  2.3),
-        ("DFlash2 (--dflash2)",                  dflash2["context_scaling"],   C_DF2,    "^", "-",  2.1),
+        ("DFlash2 (--dflash2)",                  dflash2["context_scaling"],   C_DF2,    "^", "-",  2.2),
     ]
 
-    pts = [e["prompt_tokens"] for e in nospec["context_scaling"]]
-    x_labels = [f"{p/1000:.1f}K" if p < 10000 else f"{round(p/1000)}K" for p in pts]
-    x_labels[0] = "0.6K"
+    pts = [e["prompt_tokens"] for e in dflash2["context_scaling"]]
+    x_labels = [fmt_ctx_label(p) for p in pts]
 
-    # Panel (a): Prefill Throughput
+    # Panel (a): Prefill Throughput (0.6K -> 1M)
     for label, rows, col, mk, ls, lw in series:
         xs = [r["prompt_tokens"] for r in rows]
         ys = [r["prefill_tok_s"] / 1000.0 for r in rows]
         ax1.plot(xs, ys, label=label, color=col, marker=mk, linestyle=ls,
-                 linewidth=lw, markersize=6.0, markeredgecolor="#FFFFFF", markeredgewidth=0.7)
+                 linewidth=lw, markersize=5.6, markeredgecolor="#FFFFFF", markeredgewidth=0.65)
 
-    ns_rows = nospec["context_scaling"]
+    df_rows = dflash2["context_scaling"]
     f_rows  = fast_mtp3["context_scaling"]
     m_rows  = mtp3["context_scaling"]
-    df_rows = dflash2["context_scaling"]
+    ns_rows = nospec["context_scaling"]
 
-    # Highlight exact 0ULP no-spec prefill frontier (new 18.4K peak!)
+    # Highlight DFlash2 / top prefill frontier across key doubling milestones up to 1M
     pp_ann = [
-        (3, (-14,  18), ns_rows[3], C_NOSPEC, "#EDF4FA"),  # 4.4K: 17.5K (0.25s)
-        (4, (  0,  18), ns_rows[4], C_NOSPEC, "#EDF4FA"),  # 8.8K: 18.4K (0.48s)
-        (5, (  4,  18), ns_rows[5], C_NOSPEC, "#EDF4FA"),  # 17.6K: 18.2K (0.97s)
-        (7, ( -6,  18), ns_rows[7], C_NOSPEC, "#EDF4FA"),  # 70.9K: 17.9K (3.96s)
-        (8, (-12,  18), ns_rows[8], C_NOSPEC, "#EDF4FA"),  # 124K: 17.6K (7.03s)
+        (3, (-12,  19), df_rows[3]),   # 4.4K
+        (5, (  0,  19), df_rows[5]),   # 18K (peak 17.4K)
+        (8, (  6,  19), df_rows[8]),   # 128K
+        (9, ( 10,  19), df_rows[9]),   # 256K
+        (10, (12,  19), df_rows[10]),  # 512K
+        (11, (-6,  22), df_rows[11]),  # 1M (10.0K, 103.9s)
     ]
-    for idx, (ox, oy), r, col, bg in pp_ann:
+    for idx, (ox, oy), r in pp_ann:
+        ttft_s = f"{r['ttft_s']:.2f}s" if r["ttft_s"] < 10 else f"{r['ttft_s']:.1f}s"
         ax1.annotate(
-            f"{r['prefill_tok_s']/1000:.1f}K\n({r['ttft_s']:.2f}s)",
+            f"{r['prefill_tok_s']/1000:.1f}K\n({ttft_s})",
             xy=(r["prompt_tokens"], r["prefill_tok_s"] / 1000.0),
             xytext=(ox, oy), textcoords="offset points",
-            ha="center", va="center", fontsize=7.3, color="#193A58",
+            ha="center", va="center", fontsize=7.1, color="#005A40",
             fontweight="semibold",
-            bbox=dict(boxstyle="round,pad=0.18", fc=bg, ec=col, lw=0.6, alpha=0.95),
+            bbox=dict(boxstyle="round,pad=0.17", fc="#ECF9F4", ec=C_DF2, lw=0.6, alpha=0.95),
+            arrowprops=dict(arrowstyle="-", color=C_DF2, lw=0.65),
         )
+
+    ax1.axvline(525312, color="#6B7280", linestyle=":", linewidth=1.0, alpha=0.75)
+    ax1.text(525312 * 0.88, 6.2, "512K VRAM ring\nto DDR5 RAM mirror",
+             ha="right", va="bottom", fontsize=7.2, color="#525B6B", style="italic")
 
     ax1.set_xscale("log", base=2)
     ax1.set_xticks(pts)
     ax1.set_xticklabels(x_labels)
     ax1.xaxis.set_minor_locator(mticker.NullLocator())
-    ax1.set_ylim(5.5, 22.0)
+    ax1.set_ylim(5.5, 20.6)
+    ax1.set_xlim(pts[0] * 0.72, pts[-1] * 1.45)
     ax1.set_xlabel("Prompt Length (tokens, zero prefix cache)")
     ax1.set_ylabel("Prompt Processing Throughput (k tok/s)")
-    ax1.set_title("(a) Prefill Throughput & TTFT Scaling (Zero-Spill Kernels)", loc="left", pad=9)
+    ax1.set_title("(a) Prefill Throughput & TTFT Scaling (0.6K to 1M)", loc="left", pad=9)
     ax1.yaxis.set_major_formatter(mticker.FormatStrFormatter("%.0fK"))
     style_ax(ax1, ygrid=True, xgrid=True)
-    ax1.legend(loc="lower right", frameon=True)
+    ax1.legend(loc="lower left", frameon=True)
 
-    # Panel (b): Decode Throughput
+    # Panel (b): Decode Throughput (0.6K -> 1M)
     for label, rows, col, mk, ls, lw in series:
         xs = [r["prompt_tokens"] for r in rows]
         ys = [r["decode_tok_s"] for r in rows]
         ax2.plot(xs, ys, label=label, color=col, marker=mk, linestyle=ls,
-                 linewidth=lw, markersize=6.0, markeredgecolor="#FFFFFF", markeredgewidth=0.7)
+                 linewidth=lw, markersize=5.6, markeredgecolor="#FFFFFF", markeredgewidth=0.65)
 
-    ax2.annotate(f"{df_rows[1]['decode_tok_s']:.0f} tok/s\n(DFlash2 @ 1.1K)",
-                 xy=(df_rows[1]["prompt_tokens"], df_rows[1]["decode_tok_s"]),
-                 xytext=(10, 12), textcoords="offset points", ha="left",
-                 fontsize=7.8, fontweight="bold", color=C_DF2,
-                 arrowprops=dict(arrowstyle="-", color=C_DF2, lw=0.75))
-    ax2.annotate(f"{m_rows[7]['decode_tok_s']:.0f} tok/s\n(--0ulp hybrid @ 71K)",
-                 xy=(m_rows[7]["prompt_tokens"], m_rows[7]["decode_tok_s"]),
-                 xytext=(-16, 14), textcoords="offset points", ha="right",
-                 fontsize=7.8, fontweight="bold", color=C_MTP3,
+    ax2.axvline(525312, color="#6B7280", linestyle=":", linewidth=1.0, alpha=0.75)
+    ax2.text(525312 * 0.88, 305, "512K VRAM ring\nboundary (RAM beyond)",
+             ha="right", va="top", fontsize=7.2, color="#525B6B", style="italic")
+
+    # Key decode milestones
+    ax2.annotate(f"{m_rows[2]['decode_tok_s']:.0f} tok/s\n(--0ulp peak)",
+                 xy=(m_rows[2]["prompt_tokens"], m_rows[2]["decode_tok_s"]),
+                 xytext=(12, 10), textcoords="offset points", ha="left",
+                 fontsize=7.6, fontweight="bold", color=C_MTP3,
                  arrowprops=dict(arrowstyle="-", color=C_MTP3, lw=0.75))
-    ax2.annotate(f"{m_rows[-1]['decode_tok_s']:.0f} tok/s\n(--0ulp @ 124K)",
-                 xy=(m_rows[-1]["prompt_tokens"], m_rows[-1]["decode_tok_s"]),
-                 xytext=(-2, -36), textcoords="offset points", ha="right",
-                 fontsize=7.8, fontweight="bold", color=C_MTP3,
+    ax2.annotate(f"{m_rows[9]['decode_tok_s']:.0f} tok/s\n(--0ulp @ 256K)",
+                 xy=(m_rows[9]["prompt_tokens"], m_rows[9]["decode_tok_s"]),
+                 xytext=(-22, 34), textcoords="offset points", ha="right",
+                 fontsize=7.5, fontweight="bold", color=C_MTP3,
                  arrowprops=dict(arrowstyle="-", color=C_MTP3, lw=0.75))
-    ax2.annotate(f"{f_rows[-1]['decode_tok_s']:.0f} tok/s\n(--fast @ 124K)",
-                 xy=(f_rows[-1]["prompt_tokens"], f_rows[-1]["decode_tok_s"]),
-                 xytext=(-14, 24), textcoords="offset points", ha="right",
-                 fontsize=7.7, fontweight="bold", color=C_FAST,
+    ax2.annotate(f"{f_rows[10]['decode_tok_s']:.0f} tok/s\n(@ 512K)",
+                 xy=(f_rows[10]["prompt_tokens"], f_rows[10]["decode_tok_s"]),
+                 xytext=(12, 34), textcoords="offset points", ha="left",
+                 fontsize=7.5, fontweight="bold", color=C_FAST,
                  arrowprops=dict(arrowstyle="-", color=C_FAST, lw=0.75))
-    ax2.annotate(f"{ns_rows[-1]['decode_tok_s']:.0f} tok/s\n(No-Spec @ 124K)",
+    ax2.annotate(f"{f_rows[-1]['decode_tok_s']:.1f} tok/s (--fast @ 1M)\n{m_rows[-1]['decode_tok_s']:.1f} tok/s (--0ulp @ 1M)",
+                 xy=(f_rows[-1]["prompt_tokens"], f_rows[-1]["decode_tok_s"]),
+                 xytext=(6, 114), textcoords="offset points", ha="right",
+                 fontsize=7.3, fontweight="bold", color=C_FAST,
+                 bbox=dict(boxstyle="round,pad=0.22", fc="#F7F0FC", ec=C_FAST, lw=0.6, alpha=0.96),
+                 arrowprops=dict(arrowstyle="-", color=C_FAST, lw=0.75))
+    ax2.annotate(f"{ns_rows[-1]['decode_tok_s']:.1f} tok/s\n(No-Spec @ 1M)",
                  xy=(ns_rows[-1]["prompt_tokens"], ns_rows[-1]["decode_tok_s"]),
-                 xytext=(-2, -30), textcoords="offset points", ha="right",
-                 fontsize=7.6, fontweight="semibold", color=C_NOSPEC,
+                 xytext=(-24, -14), textcoords="offset points", ha="right",
+                 fontsize=7.4, fontweight="semibold", color=C_NOSPEC,
                  arrowprops=dict(arrowstyle="-", color=C_NOSPEC, lw=0.75))
 
     ax2.set_xscale("log", base=2)
     ax2.set_xticks(pts)
     ax2.set_xticklabels(x_labels)
     ax2.xaxis.set_minor_locator(mticker.NullLocator())
-    ax2.set_ylim(115, 445)
+    ax2.set_ylim(18, 325)
+    ax2.set_xlim(pts[0] * 0.72, pts[-1] * 1.45)
     ax2.set_xlabel("Prompt Length (tokens, zero prefix cache)")
     ax2.set_ylabel("Decode Throughput (tok/s, post-TTFT)")
-    ax2.set_title("(b) Single-Stream Decode Throughput (TG192)", loc="left", pad=9)
+    ax2.set_title("(b) Single-Stream Decode Throughput (TG192, 0.6K to 1M)", loc="left", pad=9)
     style_ax(ax2, ygrid=True, xgrid=True)
-    ax2.legend(loc="upper left", frameon=True)
+    ax2.legend(loc="lower left", frameon=True)
 
-    fig.suptitle("Qwen4-35B-A3B Context-Length Scaling (0.6K to 124K Tokens)",
+    fig.suptitle("Qwen4-35B-A3B Full 1M Context-Length Scaling (0.6K to 1,039,862 Tokens)",
                  fontsize=13.5, fontweight="bold", y=0.955)
     fig.text(0.5, 0.892,
-             "2× AMD Radeon AI PRO R9700 (TP=2, 1384 MHz MCLK) · Radiance 2.4.1 · Peak 18.4K tok/s Exact 0ULP Prefill (0.97s @ 17.6K, 7.03s @ 124K) & 255–383 tok/s @ 124K",
+             "2× AMD R9700 (TP=2, 1384 MHz MCLK) · BF16 KV (512K VRAM Ring + 2M DDR5 Mirror) · 10.0K tok/s Prefill (103.9s) & 81.8 tok/s Decode @ 1M Context",
              ha="center", fontsize=8.7, color="#525B6B")
 
     out = FIGS / "fig1_context_scaling.png"
@@ -216,24 +244,20 @@ def make_fig2():
     ax1.plot(x_pos, y_base,   label="Stock Baseline (No-Spec)",           color=C_BASE,   marker="d", ls=":",  lw=1.8, ms=5.2, mec="#FFF", mew=0.6)
     ax1.plot(x_pos, y_nospec, label="Optimized No-Spec (0ULP)",           color=C_NOSPEC, marker="o", ls="--", lw=1.9, ms=5.6, mec="#FFF", mew=0.6)
     ax1.plot(x_pos, y_mtp3,   label="MTP-3 (--0ulp Lossless)",            color=C_MTP3,   marker="s", ls="-",  lw=2.2, ms=5.8, mec="#FFF", mew=0.7)
-    ax1.plot(x_pos, y_df2,    label="DFlash2 (--dflash2)",                color=C_DF2,    marker="^", ls="-",  lw=2.3, ms=6.2, mec="#FFF", mew=0.7)
-    ax1.plot(x_pos, y_fast,   label="MTP-3 (--fast, KL=%.4f)" % KL_FAST,  color=C_FAST,   marker="D", ls="-",  lw=2.6, ms=6.4, mec="#FFF", mew=0.8)
+    ax1.plot(x_pos, y_fast,   label="MTP-3 (--fast, KL=%.4f)" % KL_FAST,  color=C_FAST,   marker="D", ls="-",  lw=2.3, ms=6.0, mec="#FFF", mew=0.7)
+    ax1.plot(x_pos, y_df2,    label="DFlash2 (--dflash2)",                color=C_DF2,    marker="^", ls="-",  lw=2.6, ms=6.4, mec="#FFF", mew=0.8)
 
-    ax1.axvspan(1.6, 6.4, color=C_DF2, alpha=0.05)
-    ax1.axvspan(6.4, 7.35, color=C_FAST, alpha=0.06)
-    ax1.text(4.0, 65, "DFlash2 leads C=4–64 (up to 1,810 tok/s)", ha="center", va="bottom",
+    ax1.axvspan(0.6, 7.35, color=C_DF2, alpha=0.045)
+    ax1.text(4.0, 65, "DFlash2 leads C=1–128 (up to 2,021 tok/s)", ha="center", va="bottom",
              fontsize=7.8, color=C_DF2, fontweight="semibold")
 
-    ax1.annotate(f"{y_fast[-1]:,.0f} tok/s (--fast)\n{y_fast[-1]/y_base[-1]:.2f}× baseline",
-                 xy=(7, y_fast[-1]), xytext=(-20, 14), textcoords="offset points",
-                 ha="right", fontsize=8.1, fontweight="bold", color=C_FAST,
-                 arrowprops=dict(arrowstyle="-", color=C_FAST, lw=0.85))
-    ax1.annotate(f"{y_mtp3[-1]:,.0f}\n(--0ulp)",
-                 xy=(7, y_mtp3[-1]), xytext=(7, -14), textcoords="offset points",
-                 ha="left", va="center", fontsize=7.6, fontweight="bold", color=C_MTP3)
-    ax1.annotate(f"{y_df2[6]:,.0f}\n(DF2)", xy=(6, y_df2[6]), xytext=(-10, 16), textcoords="offset points",
-                 ha="center", fontsize=7.7, fontweight="bold", color=C_DF2,
-                 arrowprops=dict(arrowstyle="-", color=C_DF2, lw=0.7))
+    ax1.annotate(f"{y_df2[-1]:,.0f} tok/s (DF2)\n{y_df2[-1]/y_base[-1]:.2f}× baseline",
+                 xy=(7, y_df2[-1]), xytext=(-18, 16), textcoords="offset points",
+                 ha="right", fontsize=8.1, fontweight="bold", color=C_DF2,
+                 arrowprops=dict(arrowstyle="-", color=C_DF2, lw=0.85))
+    ax1.annotate(f"{y_fast[-1]:,.0f} (--fast)\n{y_mtp3[-1]:,.0f} (--0ulp)",
+                 xy=(7, y_fast[-1]), xytext=(7, -14), textcoords="offset points",
+                 ha="left", va="center", fontsize=7.4, fontweight="bold", color=C_FAST)
     ax1.annotate(f"{y_nospec[-1]:,.0f}", xy=(7, y_nospec[-1]), xytext=(7, 0), textcoords="offset points",
                  ha="left", va="center", fontsize=7.6, fontweight="semibold", color=C_NOSPEC)
     ax1.annotate(f"{y_base[-1]:,.0f}", xy=(7, y_base[-1]), xytext=(7, 0), textcoords="offset points",
@@ -242,7 +266,7 @@ def make_fig2():
     ax1.set_xticks(x_pos)
     ax1.set_xticklabels([str(c) for c in levels])
     ax1.set_ylim(0, 2360)
-    ax1.set_xlim(-0.3, 7.95)
+    ax1.set_xlim(-0.3, 8.25)
     ax1.set_xlabel("Concurrent Sessions (C)")
     ax1.set_ylabel("Aggregate Output Throughput (tok/s)")
     ax1.set_title("(a) Aggregate Generation Throughput Scaling", loc="left", pad=9)
@@ -259,31 +283,31 @@ def make_fig2():
     ax2.plot(y_base,   u_base,   label="Stock Baseline",         color=C_BASE,   marker="d", ls=":",  lw=1.7, ms=5.0, mec="#FFF", mew=0.6)
     ax2.plot(y_nospec, u_nospec, label="Optimized No-Spec",      color=C_NOSPEC, marker="o", ls="--", lw=1.9, ms=5.5, mec="#FFF", mew=0.6)
     ax2.plot(y_mtp3,   u_mtp3,   label="MTP-3 (--0ulp)",         color=C_MTP3,   marker="s", ls="-",  lw=2.1, ms=5.8, mec="#FFF", mew=0.7)
-    ax2.plot(y_df2,    u_df2,    label="DFlash2 (--dflash2)",    color=C_DF2,    marker="^", ls="-",  lw=2.3, ms=6.2, mec="#FFF", mew=0.7)
-    ax2.plot(y_fast,   u_fast,   label="MTP-3 (--fast)",         color=C_FAST,   marker="D", ls="-",  lw=2.5, ms=6.2, mec="#FFF", mew=0.8)
+    ax2.plot(y_fast,   u_fast,   label="MTP-3 (--fast)",         color=C_FAST,   marker="D", ls="-",  lw=2.2, ms=5.8, mec="#FFF", mew=0.7)
+    ax2.plot(y_df2,    u_df2,    label="DFlash2 (--dflash2)",    color=C_DF2,    marker="^", ls="-",  lw=2.5, ms=6.2, mec="#FFF", mew=0.8)
 
     ax2.axhline(20, color="#A83232", linestyle=":", linewidth=1.1, alpha=0.75)
     ax2.text(130, 25, "20 tok/s interactive reading threshold", fontsize=7.7, color="#A83232", style="italic")
 
-    ax2.annotate("C=1", xy=(y_df2[0], u_df2[0]), xytext=(8, 6), textcoords="offset points",
+    ax2.annotate("C=1", xy=(y_df2[0], u_df2[0]), xytext=(8, 4), textcoords="offset points",
                  fontsize=7.6, color=C_DF2, fontweight="bold")
     ax2.annotate("C=4", xy=(y_df2[2], u_df2[2]), xytext=(8, 8), textcoords="offset points",
                  fontsize=7.6, color=C_DF2, fontweight="bold")
-    ax2.annotate("C=16\n(1,183)", xy=(y_df2[4], u_df2[4]), xytext=(8, 12), textcoords="offset points",
+    ax2.annotate(f"C=16\n({y_df2[4]:,.0f})", xy=(y_df2[4], u_df2[4]), xytext=(8, 12), textcoords="offset points",
                  fontsize=7.5, color=C_DF2, fontweight="bold")
-    ax2.annotate("C=32\n(1,503)", xy=(y_df2[5], u_df2[5]), xytext=(-10, 34), textcoords="offset points",
+    ax2.annotate(f"C=32\n({y_df2[5]:,.0f})", xy=(y_df2[5], u_df2[5]), xytext=(-8, 34), textcoords="offset points",
                  ha="center", fontsize=7.5, color=C_DF2, fontweight="bold",
                  arrowprops=dict(arrowstyle="-", color=C_DF2, lw=0.75))
-    ax2.annotate("C=64\n(1,810)", xy=(y_df2[6], u_df2[6]), xytext=(0, 26), textcoords="offset points",
+    ax2.annotate(f"C=64\n({y_df2[6]:,.0f})", xy=(y_df2[6], u_df2[6]), xytext=(0, 28), textcoords="offset points",
                  ha="center", fontsize=7.5, color=C_DF2, fontweight="bold",
                  arrowprops=dict(arrowstyle="-", color=C_DF2, lw=0.75))
-    ax2.annotate(f"C=128\n({y_fast[7]:,.0f} tok/s,\n{u_fast[7]:.1f} tok/s/u)",
-                 xy=(y_fast[7], u_fast[7]), xytext=(-8, 66),
-                 textcoords="offset points", ha="center", fontsize=7.5, color=C_FAST, fontweight="bold",
-                 arrowprops=dict(arrowstyle="-", color=C_FAST, lw=0.75))
+    ax2.annotate(f"C=128\n({y_df2[7]:,.0f} tok/s,\n{u_df2[7]:.1f} tok/s/u)",
+                 xy=(y_df2[7], u_df2[7]), xytext=(-8, 66),
+                 textcoords="offset points", ha="center", fontsize=7.5, color=C_DF2, fontweight="bold",
+                 arrowprops=dict(arrowstyle="-", color=C_DF2, lw=0.75))
 
     ax2.set_xlim(80, 2180)
-    ax2.set_ylim(0, 345)
+    ax2.set_ylim(0, 360)
     ax2.set_xlabel("Aggregate Output Throughput (tok/s)")
     ax2.set_ylabel("Per-User Decode Speed (median tok/s/user)")
     ax2.set_title("(b) Throughput–Latency Pareto Frontier (Upper-Right is Better)", loc="left", pad=9)
@@ -293,7 +317,7 @@ def make_fig2():
     fig.suptitle("Multi-User Serving Throughput & Pareto Frontier (C = 1 to 128 Sessions)",
                  fontsize=13.5, fontweight="bold", y=0.955)
     fig.text(0.5, 0.892,
-             f"512+ Unique Prompt Tokens & 128 Output Tokens / Request · Zero Prefix Cache · {y_fast[-1]:,.0f} Gen / {fast_mtp3['concurrency']['c128']['agg_total_tok_s']:,.0f} Total tok/s @ C=128 (--fast) · {y_mtp3[-1]:,.0f} Strict 0ULP",
+             f"512+ Unique Prompt Tokens & 128 Output Tokens / Request · Zero Prefix Cache · {y_df2[-1]:,.0f} Gen / {dflash2['concurrency']['c128']['agg_total_tok_s']:,.0f} Total tok/s @ C=128 (DF2) · {y_mtp3[-1]:,.0f} Strict 0ULP",
              ha="center", fontsize=8.7, color="#525B6B")
 
     out = FIGS / "fig2_concurrency_pareto.png"
@@ -341,16 +365,16 @@ def make_fig3():
 
     ax.set_xticks(x)
     ax.set_xticklabels(labels, fontsize=9.2, fontweight="semibold")
-    ax.set_ylim(0, 455)
+    ax.set_ylim(0, 420)
     ax.set_ylabel("Decode Throughput (tok/s, post-TTFT, TG256)")
     style_ax(ax, ygrid=True, xgrid=False)
     ax.legend(loc="upper right", ncol=2, frameon=True)
 
-    fig.suptitle("Real-World Single-Stream Decode Performance Across Task Domains",
+    fig.suptitle("Real-World Single-Stream Decode Performance Across Task Domains (1M Server Config)",
                  fontsize=13.5, fontweight="bold", y=0.95)
     fig.text(0.5, 0.885,
-             f"Zero-Cache Greedy Generation (TG256, 2-Trial Median) · 5-Domain Mean: --0ulp {v_mtp[-1]:.0f} tok/s ({v_mtp[-1]/v_ns[-1]:.2f}×), DFlash2 {v_df2[-1]:.0f} tok/s ({v_df2[-1]/v_ns[-1]:.2f}×), --fast {v_fast[-1]:.0f} tok/s",
-             ha="center", fontsize=8.7, color="#525B6B")
+             f"Zero-Cache Greedy Generation (TG256, 2-Trial Median) · 5-Domain Mean: --0ulp {v_mtp[-1]:.0f} tok/s ({v_mtp[-1]/v_ns[-1]:.2f}×), --fast {v_fast[-1]:.0f} tok/s, DFlash2 {v_df2[-1]:.0f} tok/s (Math: {v_df2[0]:.0f})",
+             ha="center", fontsize=8.6, color="#525B6B")
 
     out = FIGS / "fig3_domain_workloads.png"
     fig.savefig(out)
@@ -365,7 +389,6 @@ def make_fig4():
     fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.2, 5.4))
     fig.subplots_adjust(left=0.068, right=0.978, top=0.80, bottom=0.16, wspace=0.22)
 
-    # Panel (a): Single-stream core benchmarks
     metrics_a = [
         ("Decode\nShort",  base["decode"]["decode_short_tok_s"],  final_0u["decode"]["decode_short_tok_s"],  final_fst["decode"]["decode_short_tok_s"], final_df2["decode"]["decode_short_tok_s"], "tok/s"),
         ("Decode\n4K Ctx", base["decode"]["decode_4k_tok_s"],     final_0u["decode"]["decode_4k_tok_s"],     final_fst["decode"]["decode_4k_tok_s"],    final_df2["decode"]["decode_4k_tok_s"],    "tok/s"),
@@ -389,13 +412,12 @@ def make_fig4():
     for i, (_, bv, v0, vf, vd, unit) in enumerate(metrics_a):
         fmt = (lambda v: f"{v/1000:.1f}K") if unit == "K/s" else (lambda v: f"{v:.0f}")
         ax1.text(xa[i] - 1.5 * w, 1.03, fmt(bv), ha="center", va="bottom", fontsize=7.0, color="#556070", fontweight="semibold")
-        ax1.text(xa[i] - 0.5 * w, r_0u[i] + (0.04 if i != 1 else 0.04),
-                 f"+{(r_0u[i]-1)*100:.0f}%\n({fmt(v0)})" if i in (1, 3) else fmt(v0),
-                 ha="center", va="bottom", fontsize=6.9, color=C_MTP3, fontweight="bold", linespacing=1.02)
-        ax1.text(xa[i] + 0.5 * w, r_fst[i] + (0.14 if i == 3 else 0.04),
-                 fmt(vf), ha="center", va="bottom", fontsize=7.0, color=C_FAST, fontweight="bold")
+        ax1.text(xa[i] - 0.5 * w, r_0u[i] + 0.04, fmt(v0), ha="center", va="bottom", fontsize=7.0, color=C_MTP3, fontweight="bold")
+        ax1.text(xa[i] + 0.5 * w, r_fst[i] + (0.04 if i == 1 else 0.04),
+                 f"+{(r_fst[i]-1)*100:.0f}%\n({fmt(vf)})" if i == 1 else fmt(vf),
+                 ha="center", va="bottom", fontsize=6.9, color=C_FAST, fontweight="bold", linespacing=1.02)
         ax1.text(xa[i] + 1.5 * w, r_df2[i] + 0.04,
-                 f"+{(r_df2[i]-1)*100:.0f}%\n({fmt(vd)})" if i in (0, 2) else fmt(vd),
+                 f"+{(r_df2[i]-1)*100:.0f}%\n({fmt(vd)})" if i in (0, 2, 3) else fmt(vd),
                  ha="center", va="bottom", fontsize=6.9, color=C_DF2, fontweight="bold", linespacing=1.02)
 
     ax1.set_xticks(xa)
@@ -407,7 +429,7 @@ def make_fig4():
     style_ax(ax1, ygrid=True, xgrid=False)
     ax1.legend(loc="upper right", frameon=True)
 
-    # Panel (b): Concurrency Milestone Gains (Baseline vs --0ulp vs --fast)
+    # Panel (b): Concurrency Milestone Gains
     c_milestones = [1, 4, 8, 16, 32, 64, 128]
     xb = np.arange(len(c_milestones))
     wb = 0.265
@@ -430,7 +452,7 @@ def make_fig4():
 
     ax2.set_xticks(xb)
     ax2.set_xticklabels([f"C={c}" for c in c_milestones], fontsize=9.0, fontweight="semibold")
-    ax2.set_ylim(0, 2380)
+    ax2.set_ylim(0, 2320)
     ax2.set_ylabel("Aggregate Output Throughput (tok/s)")
     ax2.set_title("(b) Concurrency Ladder Gains (Single Binary, --0ulp vs --fast)", loc="left", pad=9)
     style_ax(ax2, ygrid=True, xgrid=False)
@@ -439,104 +461,10 @@ def make_fig4():
     fig.suptitle("End-to-End Optimization Impact: Stock Baseline vs. --0ulp vs. --fast",
                  fontsize=13.5, fontweight="bold", y=0.95)
     fig.text(0.5, 0.885,
-             f"Dual AMD R9700 (1384 MHz MCLK) · Single Compiled Binary (run.sh --0ulp = 0.000e+00 ULP, 2,016 tok/s @ C=128; run.sh --fast = KL {KL_FAST:.4f}, 25/25 Eval)",
-             ha="center", fontsize=8.7, color="#525B6B")
-
-    out = FIGS / "fig4_optimization_impact.png"
-    fig.savefig(out)
-    plt.close(fig)
-    print(f"Wrote {out}")
-
-
-# =============================================================================
-# FIGURE 5: Quality vs Throughput Pareto & Empirical Ablation Waterfall
-# =============================================================================
-def make_fig5():
-    fig, (ax1, ax2) = plt.subplots(1, 2, figsize=(13.4, 5.5))
-    fig.subplots_adjust(left=0.070, right=0.978, top=0.80, bottom=0.15, wspace=0.35)
-
-    # Panel (a): Quality vs Speed Pareto (Measured KL-divergence vs Peak C=128 Throughput)
-    points = [
-        ("--0ulp v1 (8K batch,\npre-Phase 2-4)",   0.00012,  1725.3, True,  "#B5651D", "s", (  8,  16), "left"),
-        ("--0ulp v2 WINNER\n(Zero-spill + LDS AR\n+ 12K, 0.000 ULP)", 0.00012, 2016.4, True, C_MTP3, "s", (-14,  28), "right"),
-        ("--fast v2 WINNER\n(wht6≥384KB + nb24\nKL=0.0024)", KL_FAST, 2020.8, True, C_FAST, "D", (-14, -28), "right"),
-        ("SK=4 MoE\n(exact wire)",                 0.004657, 1748.0, True,  C_PASS,   "o", (-10, -24), "right"),
-        ("SK=4 + wht6≥384KB",                      0.005521, 1956.8, False, C_REJECT, "X", ( -6,  14), "center"),
-        ("FP16 GDN state",                         0.008900, 1790.0, False, C_REJECT, "X", ( 10,  -4), "left"),
-        ("INT8 KV cache\n(23/25 eval)",            0.010900, 1710.0, False, C_REJECT, "X", ( 10,  -6), "left"),
-        ("wht6≥128KB",                             0.012400, 1969.9, False, C_REJECT, "X", (-10,  10), "right"),
-        ("E4M3 HC weights\n(24/25 eval)",          0.013900, 1740.0, False, C_REJECT, "X", ( 10,   2), "left"),
-    ]
-
-    ax1.axhspan(0.00008, 0.005, color="#E8F8F0", alpha=0.72, zorder=0)
-    ax1.axhline(0.005, color=C_PASS, linestyle="--", linewidth=1.35, zorder=2)
-    ax1.text(2072, 0.00435, "vLLM / SGLang FP8 Gate (KL ≤ 0.005 & 25/25 eval)",
-             fontsize=7.4, color="#14633E", fontweight="bold", va="top", ha="right")
-    ax1.text(1685, 0.00575, "Rejected Zone (KL > 0.005 or Eval Regression)",
-             fontsize=7.4, color="#9E2A2B", style="italic", va="bottom")
-
-    for name, kl, c128, passed, col, mk, (ox, oy), ha in points:
-        ms = 10.0 if "WINNER" in name else (8.2 if passed else 7.8)
-        ax1.scatter([c128], [kl], c=col, marker=mk, s=ms**2, edgecolors="#FFFFFF", linewidths=0.9, zorder=5)
-        ax1.annotate(
-            name,
-            xy=(c128, kl), xytext=(ox, oy), textcoords="offset points",
-            ha=ha, va="center", fontsize=7.3,
-            fontweight="bold" if "WINNER" in name else "semibold",
-            color=col,
-            arrowprops=dict(arrowstyle="-", color=col, lw=0.7, alpha=0.8) if abs(ox) > 10 or abs(oy) > 12 else None,
-        )
-
-    ax1.set_yscale("log")
-    ax1.set_ylim(0.00008, 0.025)
-    ax1.set_xlim(1675, 2080)
-    ax1.set_yticks([0.00012, 0.001, 0.0024, 0.005, 0.01, 0.02])
-    ax1.set_yticklabels(["0.000\n(0ULP)", "0.001", "0.0024", "0.005", "0.010", "0.020"])
-    ax1.set_xlabel("Peak Concurrency Throughput @ C=128 (agg gen tok/s)")
-    ax1.set_ylabel("Mean Top-20 Logprob KL-Divergence (log scale)")
-    ax1.set_title("(a) Quality–Throughput Pareto Frontier (Lower-Right is Better)", loc="left", pad=9)
-    style_ax(ax1, ygrid=True, xgrid=True)
-
-    # Panel (b): Empirical Ablation Impact (Verified Wins vs Rejected Knobs)
-    ablations = [
-        ("Zero-Spill Kernels + LDS AR\n+ 4K FlashOv (PF16K: +1,869)",   +186.9, True),
-        ("RAM Embed + 12K + span=4\n+ Hybrid MTP (0ULP C=128)",         +162.6, True),
-        ("Zero-Spill + 0-Row Tune\n(0ULP C=128 vs 15-row cache)",       +78.0,  True),
-        ("2D HC PF3 (CH=32) + K256S\n(PF16K +325 / C=128 +28)",         +32.5,  True),
-        ("wht6 nb_cap=24 Overlap Fix\n(C=64 +42 / p95 TTFT -327ms)",    +41.6,  True),
-        ("G8_USEL Tiled QSA\n(PF16K: -839 tok/s)",                      -83.9,  False),
-        ("INT8 KV Cache\n(PF16K: -1,050 tok/s, 23/25)",                 -105.0, False),
-        ("prefill-span = 6 vs 4\n(C=128: -163 tok/s, +1.0s TTFT)",      -162.6, False),
-        ("deterministic: false\n(auto-interleave, C=128)",              -419.0, False),
-    ]
-    ablations = ablations[::-1]
-    y_idx = np.arange(len(ablations))
-    vals  = [a[1] for a in ablations]
-    cols  = [C_PASS if a[2] else C_REJECT for a in ablations]
-
-    ax2.barh(y_idx, vals, color=cols, height=0.64, edgecolor="#FFFFFF", linewidth=0.7)
-    ax2.axvline(0, color="#2A303B", linewidth=1.0)
-
-    for i, (lbl, v, kept) in enumerate(ablations):
-        if v >= 0:
-            ax2.text(v + 8, i, f"+{v:.0f}", va="center", ha="left", fontsize=7.8, fontweight="bold", color=C_PASS)
-        else:
-            ax2.text(v - 8, i, f"{v:.0f}", va="center", ha="right", fontsize=7.8, fontweight="bold", color=C_REJECT)
-
-    ax2.set_yticks(y_idx)
-    ax2.set_yticklabels([a[0] for a in ablations], fontsize=7.7, fontweight="semibold")
-    ax2.set_xlim(-495, 250)
-    ax2.set_xlabel("Throughput Impact (Δ agg tok/s @ C=128; PF16K bars scaled ÷10)")
-    ax2.set_title("(b) Empirical Ablations: Verified Wins vs. Rejected Knobs", loc="left", pad=9)
-    style_ax(ax2, ygrid=False, xgrid=True)
-
-    fig.suptitle("Quality-Gated Engineering: Zero-Spill 0ULP Kernels + vLLM/SGLang FP8 Fast Mode",
-                 fontsize=13.2, fontweight="bold", y=0.955)
-    fig.text(0.5, 0.892,
-             f"Strict 0ULP (0.000e+00 max diff) now reaches 2,016 tok/s @ C=128; --fast (wht6≥384KB) hits 2,021 tok/s at mean_kl={KL_FAST:.4f} (≤0.005) & 25/25 eval",
+             f"Dual AMD R9700 (1384 MHz MCLK) · Single Compiled Binary (run.sh --0ulp = 0.000e+00 ULP; run.sh --fast = KL {KL_FAST:.4f}, 100% Prefix Match, 25/25 Eval)",
              ha="center", fontsize=8.6, color="#525B6B")
 
-    out = FIGS / "fig5_quality_pareto_ablation.png"
+    out = FIGS / "fig4_optimization_impact.png"
     fig.savefig(out)
     plt.close(fig)
     print(f"Wrote {out}")
@@ -559,9 +487,9 @@ def make_fig6():
 
     # Panel (a): p95 TTFT vs Concurrency
     ax1.plot(x, ttft_base, label="Stock Baseline (No-Spec)",   color=C_BASE, marker="d", ls=":",  lw=1.9, ms=5.4, mec="#FFF", mew=0.6)
-    ax1.plot(x, ttft_0u,   label="MTP-3 (--0ulp, 12K + LDS AR)", color=C_MTP3, marker="s", ls="-",  lw=2.1, ms=5.8, mec="#FFF", mew=0.7)
+    ax1.plot(x, ttft_0u,   label="MTP-3 (--0ulp, LDS AR)",     color=C_MTP3, marker="s", ls="-",  lw=2.1, ms=5.8, mec="#FFF", mew=0.7)
     ax1.plot(x, ttft_df2,  label="DFlash2 (--dflash2)",        color=C_DF2,  marker="^", ls="--", lw=2.0, ms=5.8, mec="#FFF", mew=0.7)
-    ax1.plot(x, ttft_fst,  label="MTP-3 (--fast, 12K + wht6)", color=C_FAST, marker="D", ls="-",  lw=2.5, ms=6.2, mec="#FFF", mew=0.8)
+    ax1.plot(x, ttft_fst,  label="MTP-3 (--fast, wht6)",       color=C_FAST, marker="D", ls="-",  lw=2.5, ms=6.2, mec="#FFF", mew=0.8)
 
     ttft_offsets = {
         4: (-20,  22),
@@ -606,8 +534,8 @@ def make_fig6():
 
     for idx in [3, 4, 5, 6, 7]:
         best_v = max(tot_0u[idx], tot_df2[idx], tot_fst[idx])
-        best_c = C_FAST if tot_fst[idx] >= max(tot_0u[idx], tot_df2[idx]) else C_DF2
-        best_x = x[idx] + (1.5 * wb if best_c == C_FAST else 0.5 * wb)
+        best_c = C_DF2 if tot_df2[idx] >= max(tot_0u[idx], tot_fst[idx]) else C_FAST
+        best_x = x[idx] + (0.5 * wb if best_c == C_DF2 else 1.5 * wb)
         ax2.text(best_x, best_v + 0.22, f"{best_v:.1f}K",
                  ha="center", va="bottom", fontsize=7.4, fontweight="bold", color=best_c)
 
@@ -624,7 +552,7 @@ def make_fig6():
     fig.suptitle("Production Serving Tail Latency & Total Throughput Scaling (C = 1 to 128)",
                  fontsize=13.5, fontweight="bold", y=0.95)
     fig.text(0.5, 0.885,
-             f"Zero-Spill Kernels + 12K Batching + LDS Coded / wht6 AR Push C=128 p95 TTFT to {ttft_fst[-1]:.2f}s (--fast) / {ttft_0u[-1]:.2f}s (--0ulp) & {fast_mtp3['concurrency']['c128']['agg_total_tok_s']:,.0f} Total tok/s",
+             f"Zero-Spill Kernels + LDS Coded / wht6 AR Cut C=128 p95 TTFT by 76% ({ttft_base[-1]:.2f}s to {ttft_fst[-1]:.2f}s) & Push Total Throughput to {dflash2['concurrency']['c128']['agg_total_tok_s']:,.0f} tok/s",
              ha="center", fontsize=8.6, color="#525B6B")
 
     out = FIGS / "fig6_latency_ttft_scaling.png"

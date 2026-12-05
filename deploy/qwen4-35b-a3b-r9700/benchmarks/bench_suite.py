@@ -38,7 +38,7 @@ def build_prompt_of_tokens(target_tokens: int, tag: str) -> str:
     return " ".join(out)
 
 
-def stream_request(url: str, model: str, prompt: str, max_tokens: int, timeout: int = 600) -> dict:
+def stream_request(url: str, model: str, prompt: str, max_tokens: int, timeout: int = 1200) -> dict:
     payload = {
         "model": model,
         "messages": [{"role": "user", "content": prompt}],
@@ -192,18 +192,31 @@ def main():
     ap.add_argument("--model", default="Qwen/Qwen4-35B-A3B")
     ap.add_argument("--mode", required=True)
     ap.add_argument("--out", required=True)
+    ap.add_argument("--sections", default="context,domains,concurrency",
+                    help="Comma-separated sections to run: context,domains,concurrency")
+    ap.add_argument("--merge", default="", help="Optional existing JSON to merge into")
     args = ap.parse_args()
 
+    sections = {s.strip() for s in args.sections.split(",") if s.strip()}
     stream_request(args.url, args.model, "Reply with OK.", 8)
-    res = {
-        "mode": args.mode,
-        "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
-        "context_scaling": bench_context_scaling(
-            args.url, args.model, args.mode, [512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 114000]
-        ),
-        "domains": bench_domains(args.url, args.model, args.mode),
-        "concurrency": bench_concurrency(args.url, args.model, args.mode, [1, 2, 4, 8, 16, 32, 64, 128]),
-    }
+    res = {}
+    if args.merge:
+        try:
+            with open(args.merge) as f:
+                res = json.load(f)
+        except FileNotFoundError:
+            res = {}
+    res["mode"] = args.mode
+    res["timestamp"] = time.strftime("%Y-%m-%d %H:%M:%S")
+    if "context" in sections:
+        res["context_scaling"] = bench_context_scaling(
+            args.url, args.model, args.mode,
+            [512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 120000, 240000, 480000, 940000],
+        )
+    if "domains" in sections:
+        res["domains"] = bench_domains(args.url, args.model, args.mode)
+    if "concurrency" in sections:
+        res["concurrency"] = bench_concurrency(args.url, args.model, args.mode, [1, 2, 4, 8, 16, 32, 64, 128])
     with open(args.out, "w") as f:
         json.dump(res, f, indent=2)
     print(f"Saved -> {args.out}")

@@ -24,6 +24,8 @@ models:
     tp-wire-min-kb: 384
     tp-attn-split: heads
     kv-cache-dtype: bf16
+    kv-resident: 524288
+    kv-host-tokens: 2097152
     state-cache-dtype: f32
     ngram-placement: ram
     embedding-placement: ram
@@ -31,9 +33,9 @@ models:
     deterministic: true
     prefix-resume: exact
     draft-short-from: 4
-    max-model-len: 131072
-    max-num-seqs: 128
-    max-num-batched-tokens: 12288
+    max-model-len: 1048576
+    max-num-seqs: 32
+    max-num-batched-tokens: 8192
     busy-prefill-chunk: off
     checkpoint-interval: 2048
     checkpoint-policy: tip-only
