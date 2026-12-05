@@ -2,9 +2,9 @@
 
 A performance-tuned fork of [Radiance 2.4.1](https://codeberg.org/StillDeadcode/radiance) (Apache-2.0) built to push **Qwen/Qwen4-35B-A3B** to the bare-metal hardware ceiling on **dual AMD Radeon AI PRO R9700 (`gfx1201`, TP=2, PCIe 5.0 P2P)** with a **single compiled binary** supporting instant CLI switching (zero recompile) between:
 
-- **`./run.sh --fast`** *(default, alias `--vllm-mode`)* — **vLLM / SGLang FP8-grade production mode**: `2,019 agg gen tok/s` (`12,069 total tok/s`) @ `C=128` (`2.52×` stock baseline), **`18.2K tok/s`** prefill (`0.97s` TTFT @ `17.6K`), **`250.5 tok/s`** decode @ `124K` context, verified at **`mean_kl = 0.003065 <= 0.005`** (`0.000000` KL on all short prompts, `100%` prefix match, `25/25` eval with `0` regressions), lossless BF16 KV cache, and FP32 GDN state.
-- **`./run.sh --0ulp`** *(aliases `--strict-0ulp`, `--lossless`)* — **Strict bit-exact `0.000e+00 ULP` lossless mode**: exact TP wire, `RAD_FAST_MODE=0`, literal `0.000e+00` max logprob diff (`mismatches=[]`) against the unoptimized oracle.
-- **`./run.sh --dflash2`** — **Peak single-stream short-context chat** via `RadixArk/Qwen4-35B-A3B-Dflash2` (`325 tok/s` 5-domain mean, **`411 tok/s`** Math & Logic, `336–376 tok/s` short decode).
+- **`./run.sh --0ulp`** *(aliases `--strict-0ulp`, `--lossless`)* — **Strict bit-exact `0.000e+00 ULP` lossless mode**: zero register spills across all active hot kernels (`priv=0, spv=0`), single-pass LDS coded AllReduce + 4K FlashOverlap, 2D full-occupancy `hc_up_mix_pf3` (`CH=32, RT=128`), and zero-loop unrolled `K=256` `dn_wide` MoE. Hits **`18.4K tok/s`** exact prefill (`0.97s` @ `17.6K`, `7.03s` @ `124K`), **`317 tok/s`** 5-domain decode mean (`360 tok/s` @ 4K, **`383 tok/s`** @ 124K with lossless hybrid drafting), and **`1,983–2,016 agg gen tok/s`** (`12,181 total tok/s`) @ `C=128` — verified at literal **`0.000e+00`** max logprob diff (`mismatches=[]`) against the unoptimized oracle!
+- **`./run.sh --fast`** *(default, alias `--vllm-mode`)* — **vLLM / SGLang FP8-grade production mode**: **`2,021 agg gen tok/s`** (`12,080 total tok/s`, **`p95 TTFT = 4.20s`**, `2.52×` stock baseline) @ `C=128`, **`17.9K tok/s`** prefill (`0.995s` @ `17.6K`), **`255.4 tok/s`** @ `124K` context, verified at **`mean_kl = 0.002389 ≤ 0.005`** (`0.000000` KL on 9/10 prompts, `25/25` eval with `0` regressions), lossless BF16 KV cache, and FP32 GDN state.
+- **`./run.sh --dflash2`** — **Peak short-context & mid-concurrency serving** via `RadixArk/Qwen4-35B-A3B-Dflash2`: **`381 tok/s`** Math & Logic (`311 tok/s` 5-domain mean, `346–384 tok/s` short decode), **`18.1K tok/s`** prefill (`0.975s` @ `17.6K`), and leads `C=1..64` (**`1,183 tok/s`** @ `C=16`, **`1,503 tok/s`** @ `C=32`, **`1,810 tok/s`** @ `C=64`, **`1,993 tok/s`** @ `C=128`).
 
 > Upstream Radiance documentation is preserved verbatim in [RADIANCE_UPSTREAM.md](RADIANCE_UPSTREAM.md).
 
@@ -12,19 +12,20 @@ A performance-tuned fork of [Radiance 2.4.1](https://codeberg.org/StillDeadcode/
 
 ## Headline Comparison (Dual R9700 · `1384 MHz` MCLK · Zero Prefix Cache)
 
-| Metric | Stock Baseline | `./run.sh --0ulp` *(Strict 0ULP)* | `./run.sh --fast` *(vLLM/SGLang FP8)* | `--fast` vs. Baseline |
-|---|---:|---:|---:|---:|
-| **Decode Short** | 157.8 tok/s | 298.7 tok/s | **304.7 tok/s** *(DF2: 336–411)* | **1.93×** *(DF2: 2.60×)* |
-| **Decode @ 124K Context** | — | 168.1 tok/s | **250.5 tok/s** | **84% peak retention @ 124K** |
-| **Prefill 4.4K (TTFT)** | 13.1K tok/s (0.36s) | 15.3K tok/s (0.29s) | **17.0K–17.4K tok/s (0.26s)** | **1.33×** |
-| **Prefill 17.6K (TTFT)** | 13.0K tok/s (1.45s) | 16.1K tok/s (1.10s) | **18.2K tok/s (0.97s)** | **1.40×** *(sub-second 18K!)* |
-| **Prefill 124K (TTFT)** | — | 16.9K tok/s (7.32s) | **17.1K tok/s (7.24s)** | Sustained to 124K |
-| **C=16 Aggregate Gen** | 777.2 tok/s | 1,068.5 tok/s | **1,096.3 tok/s** *(91.0 tok/s/u)* | **1.41×** |
-| **C=32 Aggregate Gen** | 777.5 tok/s | 1,305.5 tok/s | **1,416.8 tok/s** *(60.5 tok/s/u)* | **1.82×** |
-| **C=64 Aggregate Gen** | 790.5 tok/s | 1,534.8 tok/s | **1,732.6 tok/s** *(37.6 tok/s/u)* | **2.19×** |
-| **C=128 Aggregate Gen** | 802.7 tok/s | 1,738.9 tok/s | **2,018.9 tok/s** *(22.8 tok/s/u)* | **2.52×** |
-| **C=128 Total Throughput** | 4,768 tok/s | 10,381 tok/s | **12,069 tok/s** *(p95 TTFT 4.23s)* | **2.53×** (`-26%` p95 TTFT) |
-| **Quality / Oracle Gate** | Ref (`0ULP`) | **`0.000e+00 ULP`** (`0` mismatches) | **`KL=0.003065 ≤ 0.005`**, **`25/25` eval** | `0.000000` KL on short prompts |
+| Metric | Stock Baseline | `./run.sh --0ulp` *(Strict 0ULP)* | `./run.sh --fast` *(vLLM/SGLang FP8)* | `./run.sh --dflash2` *(DFlash2)* | Best vs. Baseline |
+|---|---:|---:|---:|---:|---:|
+| **Decode Short (TG)** | 157.8 tok/s | 297.6–308.1 tok/s | 303.6–314.3 tok/s | **346.3 tok/s** *(peak 384)* | **2.19×** *(2.43× peak)* |
+| **5-Domain Decode Mean** | — *(180.9 no-spec)* | **317.4 tok/s** *(1.75×)* | 283.3 tok/s | 311.0 tok/s *(Math: **380.8**)* | **1.75×** vs exact no-spec |
+| **Decode @ 124K Context** | — *(167.6 no-spec)* | **382.8 tok/s** *(hybrid)* | 255.4 tok/s | 236.4 tok/s | **100%+ retention @ 124K** |
+| **Prefill 4.4K (TTFT)** | 13.1K (0.36s) | **17.5K (0.25s)** *(no-spec)* | 16.6K (0.27s) | 16.7K–17.3K (0.26s) | **1.33×** |
+| **Prefill 8.8K / 17.6K** | 13.0K (1.45s) | **18.4K / 18.2K (0.97s)** | 17.9K / 17.7K (0.99s) | 17.9K / **18.1K (0.97s)** | **1.41×** *(sub-second 18K!)* |
+| **Prefill 124K (TTFT)** | — | **17.6K (7.03s)** *(no-spec)* | 17.0K (7.30s) | 17.2K (7.23s) | Sustained to 124K |
+| **C=16 Aggregate Gen** | 777.2 tok/s | 1,101.6 tok/s *(117 tok/s/u)* | 1,074.6 tok/s | **1,183.3 tok/s** *(100 tok/s/u)* | **1.52×** |
+| **C=32 Aggregate Gen** | 777.5 tok/s | 1,331–1,488 tok/s | 1,427.7 tok/s | **1,502.5 tok/s** *(66 tok/s/u)* | **1.93×** |
+| **C=64 Aggregate Gen** | 790.5 tok/s | 1,518–1,576 tok/s | 1,725.2 tok/s | **1,810.1 tok/s** *(40.5 tok/s/u)* | **2.29×** |
+| **C=128 Aggregate Gen** | 802.7 tok/s | **1,983–2,016 tok/s** *(25.2/u)* | **2,020.8 tok/s** *(22.7/u)* | 1,993.1 tok/s *(23.2/u)* | **2.52×** |
+| **C=128 Total Throughput** | 4,768 tok/s | 11,841–**12,181 tok/s** | **12,080 tok/s** *(p95 4.20s)* | 11,899 tok/s *(p95 4.22s)* | **2.55×** (`-77%` p95 TTFT) |
+| **Quality / Oracle Gate** | Ref (`0ULP`) | **`0.000e+00 ULP`** (`0` diff) | **`KL=0.002389 ≤ 0.005`**, **`25/25`** | Lossless DFlash2 + `wht6` | `0.000000` KL on 9/10 prompts |
 
 ---
 
@@ -41,33 +42,28 @@ A performance-tuned fork of [Radiance 2.4.1](https://codeberg.org/StillDeadcode/
 ## Benchmarks & Publication Figures (Zero Prefix Cache)
 
 ### 1. Context-Length Scaling (`0.6K → 124K` Tokens)
-- **`--fast` Prefill:** Peaks at **18,230 tok/s** (`0.968s` TTFT @ `17.6K`), holding **17,136 tok/s** all the way to **`124,070` tokens** (`7.24s` TTFT).
-- **`--fast` Decode:** Sustained **`281 tok/s` @ 4.4K**, **`268 tok/s` @ 35K**, and **`250.5 tok/s` @ 124K** with lossless BF16 KV cache and FP32 GDN state.
+- **Exact `0ULP` Prefill:** Peaks at **`18,385 tok/s`** (`0.479s` @ `8.8K`) and **`18,196 tok/s`** (`0.970s` sub-second TTFT @ `17.6K`), holding **`17,639 tok/s`** all the way to **`124,069` tokens** (`7.03s` TTFT) with zero register spills across every active prefill kernel.
+- **Long-Context Decode:** Lossless `--0ulp` (MTP-3 + `draft-hybrid: on`) sustains **`357 tok/s` @ 4.4K**, **`394 tok/s` @ 71K**, and **`383 tok/s` @ 124K**; `--fast` holds **`255.4 tok/s` @ 124K** with lossless BF16 KV cache and FP32 GDN state.
 
 ![Context-Length Scaling](deploy/qwen4-35b-a3b-r9700/benchmarks/figures/fig1_context_scaling.png)
 
 ### 2. Multi-Session Concurrency (`C = 1 → 128`) & Pareto Frontier
-- **`--fast` MTP-3** pushes the entire serving Pareto envelope outward from **`C=16` through `C=128`**: **`1,096 tok/s` @ C=16**, **`1,417 tok/s` @ C=32**, **`1,733 tok/s` @ C=64**, and **`2,019 agg gen tok/s` (`12,069 total tok/s`) @ C=128** while keeping all 128 simultaneous users above **`22.8 tok/s/user`**.
-- **DFlash2 (`--dflash2`)** remains king for low-concurrency chat (`C=2..8`: **`424 tok/s` @ C=2**, **`646 tok/s` @ C=4**).
+- **All three serving modes now cluster near `2,000 agg gen tok/s` at `C=128`:** **`2,021 tok/s`** (`12,080 total tok/s`) on `--fast`, **`1,983–2,016 tok/s`** (`12,181 total tok/s`) in strict `0.000e+00 ULP` `--0ulp` mode, and **`1,993 tok/s`** on `--dflash2` — keeping all 128 simultaneous users above **`22.7–25.2 tok/s/user`**.
+- **DFlash2 (`--dflash2`)** dominates `C=1..64` (`271 tok/s` @ `C=1`, `622 tok/s` @ `C=4`, `870 tok/s` @ `C=8`, **`1,183 tok/s` @ `C=16`**, **`1,503 tok/s` @ `C=32`**, **`1,810 tok/s` @ `C=64`**).
 
 ![Concurrency Scaling & Pareto Frontier](deploy/qwen4-35b-a3b-r9700/benchmarks/figures/fig2_concurrency_pareto.png)
 
 ### 3. Real-World Domain Decode (`TG256`, Zero Prefix Cache)
-- **DFlash2 (5-domain mean `325 tok/s`, `1.80×`):** `411 tok/s` Math & Logic (`2.26×`), `328 tok/s` Python Code (`1.81×`), `326 tok/s` Structured JSON (`1.80×`), `283 tok/s` 4K QA, `276 tok/s` Technical Prose.
-- **`--fast` MTP-3 (5-domain mean `295 tok/s`, `1.64×`):** `321 tok/s` Math & Logic, `298 tok/s` Python Code, `298 tok/s` Structured JSON, **`284 tok/s` 4K QA**, `275 tok/s` Technical Prose.
+- **Strict `--0ulp` MTP-3 (5-domain mean `317 tok/s`, `1.75×` exact no-spec):** `330 tok/s` Math & Logic, `293 tok/s` Python Code, `322 tok/s` Structured JSON, **`360 tok/s` Long-Context 4K (`2.03×`)**, `282 tok/s` Technical Prose.
+- **DFlash2 (5-domain mean `311 tok/s`, `1.72×`):** **`381 tok/s` Math & Logic (`2.09×`)**, `333 tok/s` Structured JSON (`1.83×`), `297 tok/s` Python Code, `272 tok/s` 4K QA & Prose.
 
 ![Real-World Domain Decode](deploy/qwen4-35b-a3b-r9700/benchmarks/figures/fig3_domain_workloads.png)
 
-### 4. End-to-End 3-Way Optimization Impact (Baseline vs. `--0ulp` vs. `--fast`)
+### 4. End-to-End Optimization Impact (Baseline vs. `--0ulp` vs. `--fast` vs. `--dflash2`)
 ![End-to-End Optimization Impact](deploy/qwen4-35b-a3b-r9700/benchmarks/figures/fig4_optimization_impact.png)
 
-### 5. Quality–Throughput Pareto Frontier & Empirical Ablations
-Every fast-mode knob was gated against a strict **vLLM / SGLang FP8 production standard** (`mean_kl ≤ 0.005`, `25/25` math/code/reasoning eval with `0` regressions, and `≥ 8-bit` weights & KV cache). Knobs that breached KL or regressed speed (`e4m3` HC, `i8` KV cache, `f16` GDN state, `deterministic: false`, `G8_USEL` tiled QSA, `MOE_PF_FK256`) were empirically rejected, while **RAM embedding + 12,288-token batching**, **fused `wht6 ≥ 384 KB` + FlashOverlap**, and a **clean 25-row deterministic fast `.tune` cache** delivered all the gains cleanly inside the gate.
-
-![Quality-Throughput Pareto & Empirical Ablations](deploy/qwen4-35b-a3b-r9700/benchmarks/figures/fig5_quality_pareto_ablation.png)
-
-### 6. Production Tail Latency (`p95 TTFT`) & Total System Throughput
-Combining RAM-hosted embeddings (`485 MiB/card` freed for a `4.04 GiB` activation arena with 100% resident experts), `12,288`-token batching, and `wht6 ≥ 384 KB` cuts `C=128` **p95 TTFT by 26% (`5.75s → 4.23s`)** while driving **12,069 total tok/s** across 128 concurrent sessions.
+### 5. Production Tail Latency (`p95 TTFT`) & Total System Throughput
+Combining zero-spill prefill kernels, RAM-hosted embeddings (`12,288`-token batching with 100% resident experts), `prefill-span: 4`, and `nb_cap=24` FlashOverlap cuts `C=128` **p95 TTFT by 77% vs. stock baseline (`18.46s → 4.20s` `--fast` / `4.25s` `--0ulp`)** while driving **12,080–12,181 total tok/s** across 128 concurrent sessions.
 
 ![Tail Latency & Total Throughput Scaling](deploy/qwen4-35b-a3b-r9700/benchmarks/figures/fig6_latency_ttft_scaling.png)
 
@@ -75,17 +71,17 @@ Combining RAM-hosted embeddings (`485 MiB/card` freed for a `4.04 GiB` activatio
 
 ## Key Engine & Kernel Optimizations in This Fork
 
-| Area | Mode | Change | Files |
+| Area | Mode | Change (ELF-Verified `priv=0, spv=0`) | Files |
 |---|---|---|---|
-| **Zero-LDS Sparse Attention** | Both | `VREG1` single-wave register-transpose BF16 paged attention (`h=256, gqa=8, bs=4`, `lds=0, priv=0`, extended to `q_len <= 16`) | `libr4d/r4d_attn_paged_h256_gqa8_bs4.hip`, `libr4d/r4d_attn_paged_gqa8.hip`, `libr4d/r4d_rows.cpp` |
-| **Zero-Spill INT8 WMMA Prefill** | Both | Eliminated in-loop scratch spills in `gemm_8a8_prefill_kernel<RB=0, SB=128>` | `libr4d/r4d_gemm_8a8_prefill.h` |
-| **8-Wave Hyper-Connections** | Both | Reduced `hc_down_pf2_nt17` to `189 VGPRs / priv=0` (+33% occupancy), fused `hc_read_bf16`, skipped dead `pq/ps` writes under `xrot` | `libr4d/r4d_hc_bf16.hip`, `arch/common/rad_block_hc.h` |
-| **0ULP Lossless `bf16x12`** | Both | Added bit-exact 12.25-bit `bf16x12` support for `LinearQ` (`ple_key`, `ple_value`, `qsa_qk`) and `hc_read_bf16x12` | `arch/common/rad_linear.h`, `libr4d/r4d_hc_bf16.hip`, `libr4d/r4d_fp8_layout.cpp`, `libr4d/r4d_rows.cpp` |
-| **4-Slice FlashOverlap + Coded / `wht6` AR** | Both / `--fast` | Overlaps 4-slice TP=2 AllReduce (`ar_gather_inv` / `ar_hc_write`) with HC reads in attention & FFN; added `pre_inv`/`BY_INV` support for `wht6 ≥ 384 KB` (`579 µs` vs `1,383 µs` exact) | `arch/qwen4exp_fp8/qwen4exp_fp8.cpp`, `arch/common/rad_block_hc.h`, `libr4d/r4d_ar_entry.hip`, `libr4d/r4d_ar_oneshot_2rank_exact.hip`, `libr4d/r4d_ar_oneshot_2rank_wht6.hip` |
-| **MoE `i8a8` Double-K + Runtime Split-K** | Both / Opt-in | Bit-exact `FK=256` Double-K (`64 <= T <= 1024`, `vgpr=186, priv=0`), 64-row `dmt=4` prefill tiles, plus runtime-gated `RAD_MOE_DEC_SK` Split-K decode path (`0` when `RAD_FAST_MODE=0`) | `libr4d/r4d_moe.hip` |
-| **RAM Embedding + 12K Batch + Dual Tune** | `--fast` | `embedding-placement: ram` + `max-num-batched-tokens: 12288` keeps 100% of experts resident in VRAM (`9.45 GiB` BF16 KV) with a separate clean 25-row fast `.tune` cache (`radiance_home_fast`) | `deploy/qwen4-35b-a3b-r9700/configs/tp2-fast.yaml`, `deploy/qwen4-35b-a3b-r9700/tune/` |
-| **DFlash2 Drafter + Gated Context Skip** | `--dflash2` | Wired `RadixArk/Qwen4-35B-A3B-Dflash2` (block-diffusion drafter) + lossless `draft_lo` tracking when `C > draft-max-lanes` | `arch/qwen4exp_fp8/qwen4_dflash2.h`, `core/sched/scheduler.{h,cpp}` |
-| **Hardware Floor & PCIe P2P** | Both | Reproducible R9700 OverDrive SMU commit order (`-80 mV`, `1385 MHz` MCLK, `330 W`) + dynamic upstream PCIe ACS disable (`gpu-tune.sh`) | `deploy/qwen4-35b-a3b-r9700/scripts/gpu-tune.sh` |
+| **Zero-Spill GDN Chunk Scan** | Both | Eliminated register spills across all 8 `r4d_gdn_chunk_scan` instantiations (`vgpr=256, priv=20..68 → vgpr=190..198, priv=0`; `-11.8%` GPU time) | `libr4d/r4d_gdn_chunk_scan_k128_v128_c64_bf16.hip` |
+| **Zero-Spill `PTW=1` INT8 WMMA Prefill** | Both | 16-wave/WG `PTW=1` tiling (`32w/WGP`, `+33%` occupancy) dropped `gemm_8a8_prefill<128/256>` `vgpr=240, priv=12/20 → 146/159, priv=0` (`-24.8%` GPU time) | `libr4d/r4d_gemm_8a8_prefill.h`, `libr4d/r4d_gemm_i8a8.hip` |
+| **Zero-Spill MoE + `K256S` Unrolled `dn_wide`** | Both / Opt-in | Eliminated duplicate `rx` accumulator & spilling `MT=4, FK=256` kernel (`0` spills across all of `r4d_moe.hip.o`), added zero-loop 2-pass `K256S` on `dn_wide` (`vgpr 167 → 106`, `-37.0%` GPU time); eliminated 48B stack spills in `router_gemm_topk_scatter`; runtime-gated `RAD_MOE_DEC_SK` | `libr4d/r4d_moe.hip`, `libr4d/r4d_moe_sort.h` |
+| **Zero-Spill `lm_head` WMMA** | Both | `kKsUnroll` eliminated spills in `r4dchain_lm_wmma<3,1,1,5>` / `lm_wmma_kernel<3,1,1,5>` (`priv=16/12 → 0`) | `libr4d/r4d_logits_gemm_i8.hip` |
+| **2D Full-Occupancy `hc_up_mix_pf3`** | Both | 2D `CH=32, RT=128` tile (`256` threads = 4 M-waves × 2 N-waves, `vgpr=153, lds=20 KB, priv=0`, full `32w/WGP`; `-15.9%` GPU time) + 8-wave `hc_down_pf2_nt17` (`189 VGPRs`) + `bf16x12` lossless support | `libr4d/r4d_hc_bf16.hip`, `arch/common/rad_block_hc.h`, `arch/common/rad_linear.h`, `libr4d/r4d_fp8_layout.cpp`, `libr4d/r4d_rows.cpp` |
+| **Single-Pass LDS Coded AR + 4K FlashOverlap** | Both / `--fast` | Added `r4d_archk_wait_lds` + dynamic LDS `s_dec` (`vgpr=54–79, priv=0`, 2-WG/WGP co-resident), lowered coded & FlashOverlap thresholds (`2048`/`3072` tokens -> `+1,146` PF4K / `+1,869` PF16K in strict `0ULP`), and capped `wht6` `ar_hc_write` to `RAD_WHT6_HC_NB_CAP=24` during FlashOverlap (`-327 ms` `C=128` p95 TTFT) | `libr4d/r4d_ar_seq.h`, `libr4d/r4d_ar_oneshot_2rank_exact.hip`, `libr4d/r4d_ar_oneshot_2rank_wht6.hip`, `libr4d/r4d_ar_entry.hip`, `arch/qwen4exp_fp8/qwen4exp_fp8.cpp` |
+| **Zero-LDS Sparse Attention** | Both | `VREG1` single-wave register-transpose BF16 paged attention (`h=256, gqa=8, bs=4`, `lds=0, priv=0`, extended to `q_len <= 16`) | `libr4d/r4d_attn_paged_h256_gqa8_bs4.hip`, `libr4d/r4d_attn_paged_gqa8.hip` |
+| **RAM Embed + 12K Batch + Hybrid MTP / DFlash2** | All | `embedding-placement: ram` + `max-num-batched-tokens: 12288` + `prefill-span: 4` + clean 0-row built-in heuristics + lossless `draft-hybrid: on` + `RadixArk/Qwen4-35B-A3B-Dflash2` drafter | `deploy/qwen4-35b-a3b-r9700/configs/`, `arch/qwen4exp_fp8/qwen4_dflash2.h`, `core/sched/scheduler.{h,cpp}` |
+| **Hardware Floor & PCIe P2P** | All | Reproducible R9700 OverDrive SMU commit order (`-80 mV`, `1385 MHz` MCLK, `330 W`) + dynamic upstream PCIe ACS disable (`gpu-tune.sh`) | `deploy/qwen4-35b-a3b-r9700/scripts/gpu-tune.sh` |
 
 ---
 
@@ -106,23 +102,17 @@ cd radiance-r9700-qwen4
 
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
   -DRAD_GPU_TARGETS=gfx1201
-cmake --build build --target radiance libr4d libavx spechub rad-convert -j$(nproc)
+cmake --build build --target radiance libr4d qwen4exp_fp8 libavx spechub rad-convert -j$(nproc)
 ```
-
-*(Optional)* Install the pre-tuned R9700 `.tune` caches (the `--0ulp` cache stays strictly bit-exact; `run.sh --fast` automatically populates `build/radiance_home_fast` from `tune/fast/` on first run):
-```bash
-mkdir -p build/radiance_home/tune
-cp deploy/qwen4-35b-a3b-r9700/tune/0ulp/gfx1201-x2-AMD_Radeon_Graphics.tune \
-   build/radiance_home/tune/
-```
+*(No manual `.tune` cache install required — built-in R9700 kernel heuristics outperform legacy `.tune` files across both `--0ulp` and `--fast`!)*
 
 ### 3. Convert Model Weights to `.rad`
-Download `Qwen/Qwen4-35B-A3B-FP8` (and optionally `RadixArk/Qwen4-35B-A3B-Dflash2`) into `./models/`, then convert once using the lossless recipes (the same `qwen4-35b-a3b-iq8r-opt.rad` container serves both `--fast` and `--0ulp`!):
+Download `Qwen/Qwen4-35B-A3B-FP8` (and optionally `RadixArk/Qwen4-35B-A3B-Dflash2`) into `./models/`, then convert once using the lossless recipes (the same `qwen4-35b-a3b-iq8r-opt.rad` container serves both `--fast` and `--0ulp`):
 
 ```bash
 mkdir -p models
 
-# Production container (used by BOTH --fast and --0ulp)
+# Production container (used by BOTH --0ulp and --fast)
 RADIANCE_HOME=$PWD/build/radiance_home \
 ./build/bin/rad-convert ./models/Qwen4-35B-A3B-FP8 \
   -o ./models/qwen4-35b-a3b-iq8r-opt.rad \
@@ -148,13 +138,13 @@ sudo install -m 755 deploy/qwen4-35b-a3b-r9700/scripts/gpu-tune.sh /usr/local/sb
 
 ### 5. Run & Switch Modes Without Recompiling
 ```bash
-# Production fast mode (default — vLLM/SGLang FP8 quality gate: KL=0.003065, 25/25 eval)
-./deploy/qwen4-35b-a3b-r9700/scripts/run.sh --fast
-
-# Strict bit-exact 0ULP lossless mode (0.000e+00 max logprob diff vs oracle)
+# Strict bit-exact 0ULP lossless mode (0.000e+00 max logprob diff, ~2,016 tok/s @ C=128)
 ./deploy/qwen4-35b-a3b-r9700/scripts/run.sh --0ulp
 
-# Peak single-stream short-context chat (DFlash2)
+# Production fast mode (default — vLLM/SGLang FP8 quality gate: KL=0.002389, 25/25 eval)
+./deploy/qwen4-35b-a3b-r9700/scripts/run.sh --fast
+
+# Peak short-context & C=1..64 throughput (DFlash2)
 ./deploy/qwen4-35b-a3b-r9700/scripts/run.sh --dflash2
 
 # Optional runtime kernel override (e.g., Split-K MoE decode) without recompiling:
@@ -181,10 +171,10 @@ python3 deploy/qwen4-35b-a3b-r9700/benchmarks/quality_gate.py \
 python3 deploy/qwen4-35b-a3b-r9700/benchmarks/bench_suite.py \
   --url http://127.0.0.1:8012/v1/chat/completions \
   --model Qwen/Qwen4-35B-A3B \
-  --mode fast_mtp3 \
-  --out deploy/qwen4-35b-a3b-r9700/benchmarks/data/fast_mtp3.json
+  --mode mtp3 \
+  --out deploy/qwen4-35b-a3b-r9700/benchmarks/data/mtp3.json
 
-# Regenerate all 6 publication-grade 300-DPI figures
+# Regenerate all 5 publication-grade 300-DPI figures
 python3 deploy/qwen4-35b-a3b-r9700/benchmarks/generate_figures.py
 ```
 

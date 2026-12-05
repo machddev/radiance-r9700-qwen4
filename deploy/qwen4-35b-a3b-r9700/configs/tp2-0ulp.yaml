@@ -25,16 +25,17 @@ models:
     kv-cache-dtype: bf16
     state-cache-dtype: f32
     ngram-placement: ram
-    embedding-placement: vram
+    embedding-placement: ram
     vision-tower-placement: ram
     deterministic: true
     prefix-resume: exact
     num-speculative-tokens: 3
     draft-window: adaptive
     draft-coupling: off
+    draft-hybrid: on
     max-model-len: 131072
     max-num-seqs: 128
-    max-num-batched-tokens: 8192
+    max-num-batched-tokens: 12288
     busy-prefill-chunk: off
     checkpoint-interval: 2048
     checkpoint-policy: tip-only

@@ -1,7 +1,7 @@
 # Production TP=2 config for Qwen/Qwen4-35B-A3B — Fast vLLM/SGLang FP8-Grade Mode
 # Single-binary toggle: ./deploy/qwen4-35b-a3b-r9700/scripts/run.sh --fast
-# Verified quality: mean top-20 logprob KL = 0.003065 (<= 0.005), 25/25 eval (0 regressions),
-# 0.000000 KL on short prompts (T <= 96). Lossless BF16 KV cache + FP32 GDN state + 100% resident experts.
+# Verified quality: mean top-20 logprob KL = 0.002389 (<= 0.005), 25/25 eval (0 regressions),
+# 0.000000 KL on 9/10 prompts (all short prompts). Lossless BF16 KV cache + FP32 GDN state + 100% resident experts.
 server:
   host: 0.0.0.0
   port: 8012
@@ -34,6 +34,7 @@ models:
     num-speculative-tokens: 3
     draft-window: adaptive
     draft-coupling: off
+    draft-hybrid: on
     max-model-len: 131072
     max-num-seqs: 128
     max-num-batched-tokens: 12288

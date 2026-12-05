@@ -40,7 +40,7 @@ Usage: $0 [--fast|--vllm-mode | --0ulp|--strict-0ulp|--lossless | --dflash2] [ex
 Modes (also selectable via MODE=fast|0ulp|dflash2, default: fast):
   --fast, --vllm-mode               Production fast mode (tp2-fast.yaml, radiance_home_fast,
                                     tp-wire=wht6 >=384KB, RAM embed, 12288 batch, RAD_FAST_MODE=1).
-                                    Verified vLLM/SGLang FP8 quality (KL=0.003065 <= 0.005, 25/25 eval).
+                                    Verified vLLM/SGLang FP8 quality (KL=0.002389 <= 0.005, 25/25 eval).
   --0ulp, --strict-0ulp, --lossless Strict bit-exact 0ULP lossless mode (tp2-0ulp.yaml,
                                     radiance_home, tp-wire=exact, RAD_FAST_MODE=0).
                                     Guarantees 0.000e+00 max logprob diff vs oracle baseline.
@@ -76,9 +76,7 @@ ensure_fast_home() {
     for f in "$RADIANCE_BUILD/radiance_home"/*.rkb; do
       [[ -e "$f" ]] && ln -sfn "$f" "$FAST_HOME/"
     done
-    if [[ -f "$KIT_DIR/tune/fast/gfx1201-x2-AMD_Radeon_Graphics.tune" ]]; then
-      cp "$KIT_DIR/tune/fast/gfx1201-x2-AMD_Radeon_Graphics.tune" "$FAST_HOME/tune/"
-    fi
+    # Leave tune/ clean by default: built-in R9700 kernel heuristics outperform legacy .tune caches.
   fi
 }
 

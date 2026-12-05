@@ -1501,7 +1501,11 @@ static int declare(RadBuilder* b, const RadModelMeta* meta, const RadBuildCtx* c
         m.b_mtp_hout = decl_b(b, nm.f("mtp_hout"), g.act_dtype, {g.max_logit_rows, g.n_embd});
         /* The 2-bit draft head, when the model holds one: asked once here, since the answer
          * decides the head's buffers and the block reads it back from them. */
-        if (mtp_draft_head_q2(b, MtpHcBlock::head_name(nm), nm.ckpt("lm_head.weight"))) {
+        const bool no_q2 = []() {
+            const char* e = std::getenv("RAD_MTP_NO_Q2");
+            return e && *e && *e != '0';
+        }();
+        if (!no_q2 && mtp_draft_head_q2(b, MtpHcBlock::head_name(nm), nm.ckpt("lm_head.weight"))) {
             const int64_t dmpad = ((g.max_logit_rows + 15) / 16) * 16;
             m.b_mtp_dq   = decl_b(b, nm.f("mtp_dq"),   RAD_I8,  {g.max_logit_rows, g.n_embd});
             m.b_mtp_ds   = decl_b(b, nm.f("mtp_ds"),   RAD_F32, {g.max_logit_rows, 1});
@@ -1917,11 +1921,11 @@ static void step_serial(RadCtx* c, const RadBatch* batch, Model& m, const int32_
     }();
     static const int64_t flash_ov_min_t = []() {
         const char* e = std::getenv("RAD_FLASH_OVERLAP_MIN_T");
-        return (e && *e) ? (int64_t)std::atoll(e) : 5120LL;
+        return (e && *e) ? (int64_t)std::atoll(e) : 2048LL;
     }();
     static const int64_t flash_ov_ns4_min_t = []() {
         const char* e = std::getenv("RAD_FLASH_OVERLAP_NS4_MIN_T");
-        return (e && *e) ? (int64_t)std::atoll(e) : 5120LL;
+        return (e && *e) ? (int64_t)std::atoll(e) : 3072LL;
     }();
     bool qsa_first = true;
     bool mix_read_done = false;

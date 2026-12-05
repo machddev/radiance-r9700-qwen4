@@ -475,7 +475,8 @@ __device__ __forceinline__ void lm_wmma_body(
 #pragma unroll
                 for (uint32_t t = 0; t < MT; ++t) part[t] = (f8v)(0.0f);
 /* Four K steps in flight below MT = 4; at MT = 4 the registers (249 VGPRs) favour two. */
-#pragma unroll MT >= 4 ? 2 : 4
+constexpr int kKsUnroll = (MT >= 4 || (MT == 3 && TB != 0)) ? 2 : 4;
+#pragma unroll kKsUnroll
                 for (uint32_t ks = 0; ks < kBlock; ks += 16u) {
                     const uint32_t kf = sb * kBlock + ks;          /* K inside the staged tile */
                     [[maybe_unused]] lm_s8v ac[kPre ? MT : 1];

@@ -1121,7 +1121,7 @@ static int ar_coded_nb_cap(long long M) {
     if (env_v >= 4 && env_v <= 128) return env_v;
     /* FlashOverlap v2 runs 2048-row slices on Lane 1 concurrently with hc_read on Lane 0:
      * 24 blocks x 512 threads saturates PCIe 5.0 x8 P2P while leaving 75% of CUs for Lane 0. */
-    if (M >= 1536 && M <= 2560) return 24;
+    if (M >= 1024 && M <= 2560) return 24;
     return (int)R4D_AR_CODED_NB_CAP;
 }
 static int ar_coded_threads(long long M) {
@@ -1130,7 +1130,7 @@ static int ar_coded_threads(long long M) {
         return (e && *e) ? std::atoi(e) : 0;
     }();
     if (env_v >= 64 && env_v <= 1024) return env_v;
-    if (M >= 1536 && M <= 2560) return 512;
+    if (M >= 1024 && M <= 2560) return 512;
     return (int)R4D_AR_CODED_THREADS;
 }
 
@@ -2389,7 +2389,13 @@ extern "C" int r4d_rad_ar_hc_write(const RadArgs* a, RadStream s) {
     const long words16 = (long)(M * n * 2 / 16);
     if (wire == 6) {
         if (!in->locpack) return RAD_E_STATE;
-        int nblocks = cfgv.nblocks > 0 ? cfgv.nblocks : nb_for(words16, R4D_AR_WHT6_NB_CAP);
+        static const int wht6_hc_ov_cap = []() {
+            const char* e = std::getenv("RAD_WHT6_HC_NB_CAP");
+            return (e && *e) ? std::atoi(e) : 24;
+        }();
+        const int cap = (wht6_hc_ov_cap >= 4 && M >= 1024 && M <= 2560)
+                            ? wht6_hc_ov_cap : (int)R4D_AR_WHT6_NB_CAP;
+        int nblocks = cfgv.nblocks > 0 ? cfgv.nblocks : nb_for(words16, cap);
         if (nblocks > in->max_blocks) nblocks = in->max_blocks;
         const long gate = link_gate(a), early = in->host ? 0L : gate;
         const int rc = r4d_ar_hc_write_wht6(

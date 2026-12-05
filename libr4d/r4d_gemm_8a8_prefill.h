@@ -103,7 +103,7 @@ struct PrefillPlain {
  * eight scales are eight gathers a row apart. The MMA and the fold are the fragment tile's, so the
  * bf16 product is that tile's. Vision declares this form (`w_rb` 1): a per-request tower can sit
  * on the mapped tier, which reads the container where it lies and cannot take a relayout. */
-template <int RB, class Pre, bool ROWF = false, uint32_t SB = kBlock, bool ROWM = false>
+template <int RB, class Pre, bool ROWF = false, uint32_t SB = kBlock, bool ROWM = false, uint32_t PTW = kPTW>
 __device__ __forceinline__ void gemm_8a8_prefill_body(
     const uint8_t* __restrict__ A, const float* __restrict__ Sa, const uint8_t* __restrict__ W,
     const uint16_t* __restrict__ Sw, uint16_t* __restrict__ C, uint32_t M, uint32_t K, uint32_t N,
@@ -116,7 +116,10 @@ __device__ __forceinline__ void gemm_8a8_prefill_body(
     static_assert(SB == kBlock || (RB == 0 && SB == 256u), "a 256 group is the per-row tile's");
     constexpr uint32_t kTPB = SB / kPFK;   // staged tiles a scale block
     constexpr uint32_t P = lds_pitch<kPFK>();
-    static_assert(kPBM * 2u == kPWaves * kWave, "two threads stage an activation row");
+    constexpr uint32_t PWW = kPBN / (PTW * 16u);
+    constexpr uint32_t PWaves = PWW * kPWA;
+    constexpr uint32_t kStageThrPerRow = (PWaves * kWave) / kPBM;  // 2 for 8w, 4 for 16w
+    static_assert(kStageThrPerRow == 2u || kStageThrPerRow == 4u, "2 or 4 threads stage an activation row");
     // Double-buffered: one barrier a staged tile, which publishes it.
     __shared__ __attribute__((aligned(16))) uint8_t s_a[2][kPBM * P];
     static_assert(sizeof(s_a) == kPrefillLds, "the staging LDS a begin hook may borrow");
@@ -126,7 +129,7 @@ __device__ __forceinline__ void gemm_8a8_prefill_body(
     const uint32_t tid = threadIdx.x, lane = tid % kWave;
     // Uniform per wave, and through readfirstlane known so, so what derives from it stays scalar.
     const uint32_t wave = __builtin_amdgcn_readfirstlane(tid / kWave);
-    const uint32_t ww = wave % kPWW, wa = wave / kPWW;
+    const uint32_t ww = wave % PWW, wa = wave / PWW;
 
     // The grid runs in groups of kGroupM activation bands. Blocks dispatch in flattened-id order;
     // with the plain x-fastest grid the activation is read once per 128 weight rows, which halves
@@ -149,7 +152,7 @@ __device__ __forceinline__ void gemm_8a8_prefill_body(
     // Staging: two threads a row, 32 bytes each. Rows past M re-read row M-1, and every load is
     // issued unconditionally (the last tile's prefetch re-reads the last tile), so the loop has no
     // branch and its waits count exactly; nothing past M is stored.
-    const uint32_t sr = tid / 2u, sc = (tid % 2u) * 32u;
+    const uint32_t sr = tid / kStageThrPerRow, sc = (tid % kStageThrPerRow) * (kPFK / kStageThrPerRow);
     const uint32_t arow_c = min(m0 + sr, M - 1u);
     const uint8_t* const abase = A + (size_t)m0 * a_ld;
     const uint32_t a_off = (arow_c - m0) * a_ld + sc;
@@ -159,14 +162,14 @@ __device__ __forceinline__ void gemm_8a8_prefill_body(
     const uint32_t s_off = (min(m0 + tid % kPBM, M - 1u) - m0) * sa_ld;
     const float* const ssrc = sbase + s_off;
     // This wave's weight tiles, kTileBytes a 64-k supertile, `ksuper` supertiles a tile row.
-    const uint32_t wt0 = n0 / 16u + ww * kPTW;
+    const uint32_t wt0 = n0 / 16u + ww * PTW;
     const uint8_t* const wbase = ROWM ? nullptr : W + (size_t)wt0 * ksuper * kTileBytes;
     const uint8_t* const wsrc = ROWM ? nullptr : wbase + lane * kLaneBytes;
     const uint32_t wpitch = w_ld ? w_ld : K;
     /* Lane l's 32 fragment bytes of tile i at k0: four 8-byte pieces of row (l & 15), at
      * k0 + (l>>4)*8 + 16t. The same bytes frag_src names, so the MMA sees the fragment tile's A. */
     auto row_stage = [&](uint32_t tile_i, uint32_t k0) -> Stage8 {
-        const uint32_t row = n0 + (ww * kPTW + tile_i) * 16u + (lane & 15u);
+        const uint32_t row = n0 + (ww * PTW + tile_i) * 16u + (lane & 15u);
         const uint8_t* src = W + (size_t)row * wpitch + k0 + (lane >> 4) * 8u;
         uint2 fr[4];
 #pragma unroll
@@ -180,12 +183,12 @@ __device__ __forceinline__ void gemm_8a8_prefill_body(
     const uint32_t arow = wa * kPTA * 16u;
 
     static_assert(RB == 0 || RB == 8 || RB == 32, "a weight scale per 8 or 32 rows");
-    static_assert(RB != 32 || kPTW * 16 == 32, "RB 32 is a wave's rows");
-    constexpr uint32_t kCI = RB == 8 ? kPTW : 1u;   // corr's tiles: one per tile, or the wave's
-    f8v raw[kPTW][kPTA], out[kPTW][kPTA];
+    static_assert(RB != 32 || PTW * 16 == 32, "RB 32 is a wave's rows");
+    constexpr uint32_t kCI = RB == 8 ? PTW : 1u;   // corr's tiles: one per tile, or the wave's
+    f8v raw[PTW][kPTA], out[PTW][kPTA];
     float corr[kCI][kPTA];
 #pragma unroll
-    for (uint32_t i = 0; i < kPTW; ++i)
+    for (uint32_t i = 0; i < PTW; ++i)
 #pragma unroll
         for (uint32_t j = 0; j < kPTA; ++j) {
             out[i][j] = acc_zero();
@@ -196,10 +199,19 @@ __device__ __forceinline__ void gemm_8a8_prefill_body(
 #pragma unroll
         for (uint32_t j = 0; j < kPTA; ++j) corr[i][j] = 0.0f;
 
-    Stage8 pa = stage8_load(asrc, true);
-    Stage8 w0[kPTW], w1[kPTW];
+    using PaType = typename std::conditional<kStageThrPerRow == 4u, uint4, Stage8>::type;
+    auto pa_load = [&](const uint8_t* ptr) -> PaType {
+        if constexpr (kStageThrPerRow == 4u) return *(const uint4*)ptr;
+        else return stage8_load(ptr, true);
+    };
+    auto pa_store = [&](uint8_t* dst, const PaType& v) {
+        if constexpr (kStageThrPerRow == 4u) *(uint4*)(dst + sr * P + sc) = v;
+        else stage8_store<kPFK>(dst, sr, sc, v);
+    };
+    PaType pa = pa_load(asrc);
+    Stage8 w0[PTW], w1[PTW];
 #pragma unroll
-    for (uint32_t i = 0; i < kPTW; ++i)
+    for (uint32_t i = 0; i < PTW; ++i)
         w0[i] = ROWM ? row_stage(i, 0u) : stage8_load(wsrc + (size_t)i * ksuper * kTileBytes, true);
     s_as[0][tid % kPBM] = ssrc[0];
     float scn = ssrc[min(1u, nkb - 1u)];
@@ -208,14 +220,14 @@ __device__ __forceinline__ void gemm_8a8_prefill_body(
      * tile (and in the second half the next block's scales), issue the next tile's loads, then four
      * k steps from `cur`. The first k step of a block starts from a zero accumulator, so `raw` needs
      * no clearing after the fold. */
-    auto tile = [&](uint32_t kb, uint32_t half, Stage8 (&cur)[kPTW], Stage8 (&nxt)[kPTW]) {
-        stage8_store<kPFK>(s_a[half % 2u], sr, sc, pa);
+    auto tile = [&](uint32_t kb, uint32_t half, Stage8 (&cur)[PTW], Stage8 (&nxt)[PTW]) {
+        pa_store(s_a[half % 2u], pa);
         if (half == kTPB - 1u) s_as[(kb + 1u) % 2u][tid % kPBM] = scn;
         lds_barrier();
         const uint32_t c1 = min(kb * SB + (half + 1u) * kPFK, K - kPFK);
-        pa = stage8_load(asrc + c1, true);
+        pa = pa_load(asrc + c1);
 #pragma unroll
-        for (uint32_t i = 0; i < kPTW; ++i)
+        for (uint32_t i = 0; i < PTW; ++i)
             nxt[i] = ROWM ? row_stage(i, c1)
                           : stage8_load(wsrc + ((size_t)i * ksuper + c1 / kSuperK) * kTileBytes, true);
         if (half == kTPB - 1u) scn = ssrc[min(kb + 2u, nkb - 1u)];
@@ -225,7 +237,7 @@ __device__ __forceinline__ void gemm_8a8_prefill_body(
             for (uint32_t j = 0; j < kPTA; ++j) {
                 const i2v bf = frag<kPFK>(s_a[half % 2u], arow + j * 16u, ks * kK, lane);
 #pragma unroll
-                for (uint32_t i = 0; i < kPTW; ++i)
+                for (uint32_t i = 0; i < PTW; ++i)
                     raw[i][j] = mma_i8(frag_of(cur[i], ks), bf,
                                         (half == 0u && ks == 0u) ? rb_first<RB>() : raw[i][j]);
             }
@@ -237,8 +249,8 @@ __device__ __forceinline__ void gemm_8a8_prefill_body(
         // for the block's 128 rows, or with I8 one per row, a lane's eight rows of a tile adjacent
         // in the tile-major [N/16][K/128][16] plane.
         float ws = 0.0f;
-        uint4 w8[!RB ? kPTW : 1u];
-        float wb[RB == 8 ? kPTW : 1u];
+        uint4 w8[!RB ? PTW : 1u];
+        float wb[RB == 8 ? PTW : 1u];
         if constexpr (ROWF) {
             ws = Cf[kb];
         } else if constexpr (RB == 32) {
@@ -246,19 +258,23 @@ __device__ __forceinline__ void gemm_8a8_prefill_body(
             ws = bscale(Sw[((size_t)wt0 * nkb + kb) * 16u]);
         } else if constexpr (RB == 8) {
 #pragma unroll
-            for (uint32_t i = 0; i < kPTW; ++i)
+            for (uint32_t i = 0; i < PTW; ++i)
                 wb[i] = bscale(Sw[((size_t)(wt0 + i) * nkb + kb) * 16u + (lane >> 4) * 8u]);
         }
-        tile(kb, 0u, w0, w1);
-        tile(kb, 1u, w1, w0);
         if constexpr (kTPB == 4u) {
-            tile(kb, 2u, w0, w1);
-            tile(kb, 3u, w1, w0);
+#pragma unroll 1
+            for (uint32_t pair = 0u; pair < 4u; pair += 2u) {
+                tile(kb, pair, w0, w1);
+                tile(kb, pair + 1u, w1, w0);
+            }
+        } else {
+            tile(kb, 0u, w0, w1);
+            tile(kb, 1u, w1, w0);
         }
         if constexpr (RB != 0) {
             if (kb % kRbFlush == 0u && kb) {   // the last kRbFlush blocks' bias, before this fold
 #pragma unroll
-                for (uint32_t i = 0; i < kPTW; ++i)
+                for (uint32_t i = 0; i < PTW; ++i)
 #pragma unroll
                     for (uint32_t j = 0; j < kPTA; ++j)
 #pragma unroll
@@ -277,7 +293,7 @@ __device__ __forceinline__ void gemm_8a8_prefill_body(
                 const float as = s_as[kb % 2u][arow + j * 16u + frag_c(lane)];
                 if constexpr (RB == 32) corr[0][j] = __builtin_fmaf(ws, as, corr[0][j]);
 #pragma unroll
-                for (uint32_t i = 0; i < kPTW; ++i) {
+                for (uint32_t i = 0; i < PTW; ++i) {
                     const float sb = (RB == 8 ? wb[i] : ws) * as;
                     if constexpr (RB == 8) corr[i][j] += sb;
 #pragma unroll
@@ -288,10 +304,10 @@ __device__ __forceinline__ void gemm_8a8_prefill_body(
         } else {
             (void)w8;
 #pragma unroll
-            for (uint32_t i = 0; i < kPTW; ++i) {
+            for (uint32_t i = 0; i < PTW; ++i) {
                 uint4 wi;
                 if constexpr (ROWM) {
-                    const uint32_t row0 = n0 + (ww * kPTW + i) * 16u + (lane >> 4) * 8u;
+                    const uint32_t row0 = n0 + (ww * PTW + i) * 16u + (lane >> 4) * 8u;
                     uint32_t pack[4];
 #pragma unroll
                     for (uint32_t t = 0; t < 4; ++t) {
@@ -322,11 +338,11 @@ __device__ __forceinline__ void gemm_8a8_prefill_body(
 
     // D is [weight row][activation row]: eight consecutive columns of one C row a lane a tile.
 #pragma unroll
-    for (uint32_t i = 0; i < kPTW; ++i)
+    for (uint32_t i = 0; i < PTW; ++i)
 #pragma unroll
         for (uint32_t j = 0; j < kPTA; ++j) {
             const uint32_t m = m0 + arow + j * 16u + frag_c(lane);
-            const uint32_t n = n0 + (ww * kPTW + i) * 16u + acc_row(lane, 0);
+            const uint32_t n = n0 + (ww * PTW + i) * 16u + acc_row(lane, 0);
             if (m < M) {
                 f8v v = out[i][j];
                 if constexpr (RB != 0)
