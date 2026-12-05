@@ -7,6 +7,7 @@
 #include "kvstream/stage.h"
 #include "xp_state.h"
 #include "../device/device.h"
+#include "../device/aql.h"
 
 #include <algorithm>
 #include <cstring>
@@ -847,8 +848,8 @@ const int32_t* Ctx::route_counts_device(int layer, int64_t* n_expert) const {
         if (!route_transient_noted_) {
             route_transient_noted_ = true;
             RAD_WARN("rank %d: layer %d reports its routing counts in a transient buffer, so the "
-                     "file stager reads its routed experts whole; declare the counts "
-                     "RAD_BUF_PERSIST", rank_, layer);
+                     "file stager reads every routed layer's file-tier experts whole, on every "
+                     "step, decode included; declare the counts RAD_BUF_PERSIST", rank_, layer);
         }
         return nullptr;
     }
@@ -865,6 +866,7 @@ int Ctx::bind_profiling() {
     prof_join_ms_.assign(program_->ops.size(), 0.0);
     prof_wait_ms_.assign(program_->ops.size(), 0.0);
     if (!profiling_) return RAD_OK;
+    aql::set_profiling_enabled(true);
 
     RAD_WARN("per-op timing is on; it adds synchronisations that change the mover's slot supply, "
              "so this run is not comparable with an unprofiled one (spec §16)");
@@ -1018,7 +1020,10 @@ int Ctx::lane_join(int from, int to) {
     RAD_TRY(rad_event_record(lane_ev_[from], fs));
     RAD_TRY(rad_event_wait(ts, lane_ev_[from]));
     scratch_open_[from] = false;        /* `to` is now behind every scratch user `from` issued */
-    if (from == 1 && to == 0) lane1_pending_ = false;
+    if (from == 1 && to == 0) {
+        lane1_pending_ = false;
+        lane1_used_ = false;
+    }
     return RAD_OK;
 }
 
@@ -1205,6 +1210,7 @@ int Ctx::record_pass(const RadBatch* b, uint64_t key, PassTape* out) {
     out->touch_pending[1] = host_touch_pending_[1];
     out->scratch_open[0] = scratch_open_[0];
     out->scratch_open[1] = scratch_open_[1];
+    out->lane1_used = lane1_used_ || lane1_pending_;
     const int hm = haz_mark(*out);
     if (hm < 0) {
         tape_destroy(t);
@@ -1454,6 +1460,7 @@ int Ctx::play_pass(PassTape& t) {
     host_touch_pending_[1] = t.touch_pending[1];
     scratch_open_[0] = t.scratch_open[0];
     scratch_open_[1] = t.scratch_open[1];
+    if (t.lane1_used) lane1_used_ = true;
     ++t.plays;
     t.used = ++tape_clock_;
     return RAD_OK;
@@ -1558,7 +1565,7 @@ int Ctx::run_step(const RadBatch* b) {
      * compute stream, so work left on lane 1 could be read by the sampler or freed while in
      * flight. */
     lane_ = 0;
-    {
+    if (lane1_pending_ || lane1_used_) {
         const int lj = lane_join(1, 0);   /* no-op when lane 1 is unbuilt */
         if (lj < 0 && step_status_ >= 0) step_status_ = lj;
     }

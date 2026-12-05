@@ -687,6 +687,9 @@ private:
      * run it (--draft-short-from 0, or auto for a chain). */
     int64_t              drafter_short_ = 0;
     bool                 short_on_ = false;     /* the short block runs now (block_shape) */
+    float                df2_acc_ema_ = 3.0f;   /* smoothed accepted drafts/step for adaptive block */
+    int                  df2_acc_steps_ = 0;    /* verify steps observed on current sequence/batch */
+    uint64_t             df2_last_seq_ = 0;     /* last single-seq id (reset EMA on new request) */
     /* --draft-short-from resolved at bring-up (auto: 0 for a chain, 2 for a tree). */
     int64_t              short_from_ = 0;
 

@@ -1,0 +1,37 @@
+[
+  {
+    "prompt_tokens": 5059,
+    "code": "AURORA-7491-DELTA",
+    "hit": true,
+    "wall_s": 0.41,
+    "reply": "AURORA-7491-DELTA"
+  },
+  {
+    "prompt_tokens": 40062,
+    "code": "ZEPHYR-3820-OMEGA",
+    "hit": true,
+    "wall_s": 2.63,
+    "reply": "ZEPHYR-3820-OMEGA"
+  },
+  {
+    "prompt_tokens": 159171,
+    "code": "SOLARIS-9154-KAPPA",
+    "hit": true,
+    "wall_s": 10.64,
+    "reply": "SOLARIS-9154-KAPPA"
+  },
+  {
+    "prompt_tokens": 524671,
+    "code": "QUASAR-6027-SIGMA",
+    "hit": true,
+    "wall_s": 47.1,
+    "reply": "QUASAR-6027-SIGMA"
+  },
+  {
+    "prompt_tokens": 1019171,
+    "code": "HYPERION-4812-THETA",
+    "hit": true,
+    "wall_s": 141.05,
+    "reply": "HYPERION-4812-THETA"
+  }
+]

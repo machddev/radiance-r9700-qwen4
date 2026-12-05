@@ -267,7 +267,6 @@ enum {
     R4D_DT_MOEW6      = RAD_DT_PLUGIN_BASE + 10,
     /* A bf16x12 weight as the bf16x12 GEMM rows read it: one buffer of four regions, below. */
     R4D_DT_BF16X12    = RAD_DT_PLUGIN_BASE + 11,
-    /* A bf16x12 weight in natural row-major K order for hc_read (repacked D nibbles). */
     R4D_DT_HC_BF16X12 = RAD_DT_PLUGIN_BASE + 12
 };
 
@@ -444,9 +443,7 @@ long r4d_cfg_ar_ts_min(const RadArgs*);
 int  r4d_cfg_prefetch_nb(const RadArgs*);
 void r4d_cfg_topk   (const RadArgs*, struct R4dTopkCfg*);
 void r4d_cfg_mv     (const RadArgs*, struct R4dMvCfg*);
-/* rmsnorm_quant_i8's decode form: 1 the row's operands in registers before the reductions, 0 the
- * pass-per-read kernel; the row's `reg` axis. */
-int  r4d_cfg_rmsq8_reg(const RadArgs*);
+/* Non-AR rmsnorm_quant_i8{,g} live in libgeneric/gen_rmsnorm_quant_i8.hip. */
 /* The bf16x12 GEMM's activation loads: 0 with the weight's where a block covers two row tiles or
  * fewer, else per block; 1 per block; 2 with the weight's (the row's `form` axis). */
 int  r4d_cfg_bf16x12_form(const RadArgs*);

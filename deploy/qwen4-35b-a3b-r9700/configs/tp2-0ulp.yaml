@@ -1,11 +1,8 @@
-# Production TP=2 config for Qwen/Qwen4-35B-A3B — Strict 0ULP Lossless Mode
-# Single-binary toggle: ./deploy/qwen4-35b-a3b-r9700/scripts/run.sh --0ulp
-# Update `model:` and `radiance-home:` if your paths differ from the repo default.
 server:
   host: 0.0.0.0
   port: 8012
   http-threads: 64
-  radiance-home: ./build/radiance_home
+  radiance-home: /home/oscar-wong/radiance-qwen4/build/radiance_home
   kernels: libr4d,libavx,spechub
   log: info
 
@@ -18,7 +15,7 @@ models:
       - qwen4-35b-a3b-fp8
       - Qwen/Qwen4-35B-A3B
       - Qwen/Qwen4-35B-A3B-FP8
-    model: ./models/qwen4-35b-a3b-iq8r-opt.rad
+    model: /home/oscar-wong/Documents/radiance-qwen4-35b-a3b/qwen4-35b-a3b-iq8r-opt.rad
     tp: 2
     tp-wire: exact
     tp-attn-split: heads

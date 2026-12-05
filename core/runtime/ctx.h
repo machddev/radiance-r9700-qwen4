@@ -629,6 +629,7 @@ private:
         LinkTraffic traffic;      /* what the recording added to the kernel library's count */
         bool     touch_pending[2] = {};
         bool     scratch_open[2] = {};
+        bool     lane1_used = false;
         int64_t  plays = 0;
         uint64_t used = 0;
         int32_t  dispatches = 0, unordered = 0;   /* its kernels, and those haz_mark left unordered */
@@ -828,6 +829,7 @@ private:
     /* An op was issued on lane 1 since lane 1 was last joined into lane 0; lane 0 joins it before
      * an op outside the second lane's window (Ctx::issue_body). */
     bool      lane1_pending_ = false;
+    bool      lane1_used_    = false;   /* any op issued on lane 1 since the last lane_join(1, 0) */
     /* The last device op on each lane that touched host-domain memory. A host op runs at issue on
      * this thread and must be ordered behind every earlier device op that touched the host arena;
      * on each lane those complete no later than the last one. So a device op with a host-domain
@@ -948,6 +950,16 @@ private:
      * waits (staged copies, the other lane, a host op) and late host issue land here, accounting
      * for wall time the ops' own times do not cover. */
     std::vector<double>   prof_wait_ms_;
+
+    /* RADIANCE_DEBUG_ISSUE: per-Ctx host issue/launch cost accumulators (issue.cpp). Kept on Ctx
+     * rather than file-scope globals so concurrent rank-0 contexts never race. */
+    struct IssOp { double lau = 0.0, own = 0.0; long n = 0; };
+    std::unordered_map<uint32_t, IssOp> dbg_iss_by_op_;
+    double dbg_iss_own_ = 0.0, dbg_iss_lau_ = 0.0;
+    double dbg_iss_own_p_ = 0.0, dbg_iss_lau_p_ = 0.0;
+    long   dbg_iss_n_ = 0;
+    double dbg_wtab_us_ = 0.0, dbg_wtab_us_p_ = 0.0;
+    long   dbg_wtab_e_ = 0, dbg_wtab_e_p_ = 0;
 
     int         step_status_ = RAD_OK;
     std::string step_fail_;

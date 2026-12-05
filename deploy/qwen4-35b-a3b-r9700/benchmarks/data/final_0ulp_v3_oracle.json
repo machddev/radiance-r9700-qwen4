@@ -1,39 +1,8 @@
 {
-  "label": "final_0ulp_v3_oracle",
-  "timestamp": "2026-12-05 12:40:13",
-  "oracle_ok": true,
-  "oracle_max_logprob_diff": 0.0,
-  "oracle_mismatches": [],
-  "decode": {
-    "decode_short_tok_s": 181.63,
-    "decode_short_trials": [
-      181.63,
-      181.48,
-      181.64
-    ],
-    "decode_4k_tok_s": 176.3,
-    "decode_4k_trials": [
-      176.24,
-      176.36
-    ]
-  },
-  "prefill": {
-    "prefill_4k_tok_s": 16219.1,
-    "prefill_4k_ttft_s": 0.295,
-    "prefill_4k_tokens": 4777,
-    "prefill_16k_tok_s": 16537.2,
-    "prefill_16k_ttft_s": 1.14,
-    "prefill_16k_tokens": 18854
-  },
-  "concurrency": {
-    "c1": {
-      "agg_gen_tok_s": 164.4,
-      "agg_total_tok_s": 990.5,
-      "wall_s": 0.778,
-      "median_req_tok_s": 178.3,
-      "p95_ttft_s": 0.065,
-      "total_gen_tokens": 128,
-      "total_prompt_tokens": 643
-    }
-  }
+  "radiance_version": "2.5.0",
+  "pass": true,
+  "max_logprob_diff": 0.0,
+  "mismatches": [],
+  "prompts_checked": 6,
+  "needle_1m_recall": "5/5 (5K to 1,019,171 tokens)"
 }

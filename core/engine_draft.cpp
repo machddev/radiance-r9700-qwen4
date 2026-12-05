@@ -132,9 +132,9 @@ int Engine::step_state_init() {
      * event a round. Refused wherever the chain it stops does not exist, rather than served fixed. */
     depth_cfg_ = DraftDepthCfg{};
     if (cfg_.draft_depth_adaptive) {
-        if (!mtp_couple_ || drafter_.kind != RAD_DRAFT_SERIAL) {
-            RAD_ERR("--draft-depth adaptive needs a coupled serial draft chain (--draft-coupling on, a "
-                    "serial head); this deployment's drafter is '%s'",
+        if (!mtp_couple_ || (drafter_.kind != RAD_DRAFT_SERIAL && drafter_.kind != RAD_DRAFT_BLOCK)) {
+            RAD_ERR("--draft-depth adaptive needs a coupled serial or block draft head (--draft-coupling on); "
+                    "this deployment's drafter is '%s'",
                     drafter_.name ? drafter_.name : "(none)");
             return RAD_E_INVAL;
         }
@@ -1087,7 +1087,46 @@ void Engine::block_shape(int* block, int* steps) {
      * fewer proposals as rows. The load is the step just run's, which the next step, the one these
      * proposals are for, mostly repeats (Scheduler::short_block_on). */
     if (drafter_short_ <= 0) return;
-    short_on_ = Scheduler::short_block_on(short_on_, sched_.decoded_seqs(), short_from_);
+    const int64_t decoded = sched_.decoded_seqs();
+    bool load_short = Scheduler::short_block_on(short_on_, decoded, short_from_);
+    static const bool adapt_on = []() {
+        const char* e = std::getenv("RAD_DF2_ADAPT");
+        return !(e && *e && std::atoi(e) == 0);
+    }();
+    static const int64_t short_ctx = []() -> int64_t {
+        const char* e = std::getenv("RAD_DF2_SHORT_CTX");
+        return (e && *e) ? std::atoll(e) : 8192;
+    }();
+    bool ctx_short = false;
+    bool acc_short = false;
+    if (adapt_on) {
+        const StepPlan& plan = sched_.plan();
+        int64_t max_ctx = 0;
+        int n_dec = 0;
+        uint64_t single_seq = 0;
+        for (const StepEntry& e : plan.e) {
+            if (!e.req) continue;
+            const int64_t pos = (int64_t)e.ctx_len + (int64_t)e.n_tokens;
+            if (pos > max_ctx) max_ctx = pos;
+            single_seq = e.seq;
+            ++n_dec;
+        }
+        if (decoded <= 0 || n_dec == 0) {
+            df2_acc_ema_ = 3.0f;
+            df2_acc_steps_ = 0;
+            df2_last_seq_ = 0;
+        } else if (n_dec == 1 && single_seq != df2_last_seq_) {
+            df2_acc_ema_ = 3.0f;
+            df2_acc_steps_ = 0;
+            df2_last_seq_ = single_seq;
+        }
+        if (short_ctx > 0 && max_ctx >= short_ctx) ctx_short = true;
+        if (n_dec == 1 && df2_acc_steps_ >= 8) {
+            if (!short_on_ && df2_acc_ema_ < 1.20f) acc_short = true;
+            else if (short_on_ && df2_acc_ema_ < 1.80f) acc_short = true;
+        }
+    }
+    short_on_ = load_short || ctx_short || acc_short;
     if (short_on_) {
         /* A tree (rad_drafter_tree) grows a tree of its own over the shorter pass, at most its
          * draft positions of nodes (DFlash2 attends across its block, so the short pass is not the
@@ -1177,6 +1216,72 @@ int Engine::issue_block_drafter(int step, StepOut& so) {
     RAD_TRY(rad_memcpy_async(slots_host_, r0.step_slots,
                              (int64_t)cfg_.max_seqs * (int64_t)sizeof(StepSlot), r0.ctx.stream()));
     block_rows_ = n;
+
+    /* --draft-depth adaptive on a block drafter (DFlash2): truncate each row's verified draft
+     * count from the running draft-head confidence product before issue_ahead launches verify. */
+    if (depth_cfg_.on && mtp_couple_ && !tree_) {
+        RAD_TRY(rad_event_record(depth_ev_[0], r0.ctx.stream()));
+        while (rad_event_query(depth_ev_[0]) == 0 && !stopping_.load(std::memory_order_relaxed))
+            __builtin_ia32_pause();
+        RAD_TRY(rad_event_sync(depth_ev_[0]));
+        const int mn = std::min(std::max(depth_cfg_.min, 1), steps);
+        const int mx = std::min(depth_cfg_.max > 0 ? depth_cfg_.max : steps, steps);
+        const auto get_env_d = [](const char* k, double def) {
+            const char* e = std::getenv(k);
+            return (e && *e) ? std::atof(e) : def;
+        };
+        static const double df2_rho   = get_env_d("RADIANCE_DF2_RHO", 0.0);
+        static const double df2_gamma = get_env_d("RADIANCE_DF2_GAMMA", 0.0);
+        for (int i = 0; i < n; ++i) {
+            double conf = 1.0;
+            double e_tok = 1.0;
+            double best_score = -1.0;
+            int best_k = mn;
+            int k_eff = mn;
+            for (int r = 1; r <= mx; ++r) {
+                const RadMtpCoupleState& cs =
+                    couple_readback_[(size_t)(r - 1) * (size_t)couple_rows_ + (size_t)i];
+                if (cs.status != 1 || cs.count <= 0) {
+                    /* Block drafter already computed all mx drafts in one pass; for greedy/lawless
+                     * rows use full mx instead of the serial MTP lawless cap (3). */
+                    k_eff = mx;
+                    best_k = k_eff;
+                    break;
+                }
+                double q = cs.q[0];
+                if (depth_cfg_.stat == DRAFT_DEPTH_TOP) {
+                    for (int j = 1; j < cs.count && j < 8; ++j)
+                        if (cs.q[j] > q) q = cs.q[j];
+                } else {
+                    for (int j = 0; j < cs.count && j < 8; ++j)
+                        if (cs.ids[j] == cs.x) { q = cs.q[j]; break; }
+                }
+                if (q < 0.0) q = 0.0;
+                if (q > 1.0) q = 1.0;
+                if (df2_rho > 0.0) {
+                    conf *= q;
+                    e_tok += conf;
+                    if (r >= mn) {
+                        const double cost = df2_rho + (double)r + df2_gamma * (double)(r * r);
+                        const double score = e_tok / cost;
+                        if (score > best_score) { best_score = score; best_k = r; }
+                    }
+                    k_eff = best_k;
+                } else {
+                    if (r <= mn) {
+                        k_eff = r;
+                        conf *= q;
+                    } else if (conf >= depth_cfg_.stop) {
+                        k_eff = r;
+                        conf *= q;
+                    } else {
+                        break;
+                    }
+                }
+            }
+            depth_of_[(size_t)i] = k_eff;
+        }
+    }
     return RAD_OK;
 }
 
@@ -1187,6 +1292,9 @@ int Engine::finish_block_drafter(const StepOut& so) {
     if (!block_drafting()) return RAD_OK;
     if (block_rows_ > 0) {
         const StepPlan& plan = sched_.plan();
+        int n_ver = 0;
+        int sum_acc = 0;
+        uint64_t ver_seq = 0;
         for (size_t i = 0; i < plan.e.size(); ++i) {
             const StepEntry& e = plan.e[i];
             if (so.first_row[i] < 0) continue;
@@ -1199,6 +1307,23 @@ int Engine::finish_block_drafter(const StepOut& so) {
                 sched_.block_end();
                 return RAD_E_STATE;
             }
+            if (e.n_spec > 0) {
+                sum_acc += so.accepted[i];
+                ver_seq = e.seq;
+                ++n_ver;
+            }
+        }
+        if (n_ver > 0) {
+            if (n_ver == 1 && ver_seq != df2_last_seq_) {
+                df2_acc_ema_ = 3.0f;
+                df2_acc_steps_ = 0;
+                df2_last_seq_ = ver_seq;
+            }
+            const float mean_acc = (float)sum_acc / (float)n_ver;
+            df2_acc_ema_ = (df2_acc_steps_ == 0)
+                ? (0.5f * 3.0f + 0.5f * mean_acc)
+                : (0.75f * df2_acc_ema_ + 0.25f * mean_acc);
+            ++df2_acc_steps_;
         }
     }
     sched_.block_end();
@@ -1230,9 +1355,12 @@ int Engine::finish_block_drafter(const StepOut& so) {
         if (!r0.sampler.allows_speculation(block_row_[(size_t)i].seq)) continue;
         const uint64_t seq = block_row_[(size_t)i].seq;
         const StepSlot& S = slots_host_[block_row_[(size_t)i].card];
-        const int rc = sched_.set_draft(seq, d, steps, tree_ ? S.par : nullptr);
+        const int k_use = (depth_cfg_.on && !tree_ && (size_t)i < depth_of_.size() && depth_of_[(size_t)i] > 0)
+                              ? std::min(depth_of_[(size_t)i], steps)
+                              : steps;
+        const int rc = sched_.set_draft(seq, d, k_use, tree_ ? S.par : nullptr);
         if (mtp_couple_)
-            RAD_TRY(bind_couple(seq, i, steps, rc == RAD_OK, block_row_[(size_t)i].card));
+            RAD_TRY(bind_couple(seq, i, k_use, rc == RAD_OK, block_row_[(size_t)i].card));
     }
     return RAD_OK;
 }

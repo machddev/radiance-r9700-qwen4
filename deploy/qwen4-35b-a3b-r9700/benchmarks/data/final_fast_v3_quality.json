@@ -1,11 +1,11 @@
 {
-  "pass": true,
-  "mean_kl": 0.002412,
-  "max_kl": 0.134201,
+  "pass": false,
+  "mean_kl": 0.007339,
+  "max_kl": 1.592485,
   "max_kl_limit": 0.005,
-  "prefix_tok_agree_pct": 100.0,
-  "eval_score": 25,
-  "eval_ref_score": 25,
+  "prefix_tok_agree_pct": 99.54,
+  "eval_score": 24,
+  "eval_ref_score": 24,
   "eval_total": 25,
   "eval_regressions": [],
   "per_prompt": {
@@ -58,9 +58,9 @@
       "total_ref": 24
     },
     "summary_4k": {
-      "mean_kl": 0.024121,
-      "max_kl": 0.134201,
-      "matched_prefix": 24,
+      "mean_kl": 1.592485,
+      "max_kl": 1.592485,
+      "matched_prefix": 0,
       "total_ref": 24
     },
     "creative_tech": {
