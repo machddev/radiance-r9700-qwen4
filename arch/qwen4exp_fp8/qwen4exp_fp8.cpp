@@ -1909,8 +1909,7 @@ static void step_serial(RadCtx* c, const RadBatch* batch, Model& m, const int32_
      * its step (QsaIndexer::step, `first`). */
     static const int flash_ov = []() {
         const char* e = std::getenv("RAD_FLASH_OVERLAP");
-        if (!e || !*e) return 4;
-        if (*e == '0') return 0;
+        if (!e || !*e || *e == '0') return 0;
         int v = std::atoi(e);
         return (v == 16) ? 16 : (v == 8) ? 8 : (v == 4) ? 4 : 2;
     }();

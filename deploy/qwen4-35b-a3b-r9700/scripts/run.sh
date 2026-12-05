@@ -86,6 +86,7 @@ case "$MODE" in
     CONFIG="${CONFIG:-$KIT_DIR/configs/tp2-0ulp.yaml}"
     export RADIANCE_HOME="$RADIANCE_BUILD/radiance_home"
     export RAD_FAST_MODE=0
+    export RAD_FLASH_OVERLAP=0
     export RAD_MOE_DEC_SK=0
     export RAD_USEL=0
     export RAD_WHT6_STAGES=0
@@ -97,6 +98,7 @@ case "$MODE" in
     ensure_fast_home
     export RADIANCE_HOME="$RADIANCE_BUILD/radiance_home_fast"
     export RAD_FAST_MODE=1
+    export RAD_FLASH_OVERLAP="${RAD_FLASH_OVERLAP:-0}"
     export RAD_MOE_DEC_SK="${RAD_MOE_DEC_SK:-0}"
     export RAD_USEL="${RAD_USEL:-0}"
     export RAD_WHT6_STAGES="${RAD_WHT6_STAGES:-0}"
@@ -108,6 +110,7 @@ case "$MODE" in
     ensure_fast_home
     export RADIANCE_HOME="$RADIANCE_BUILD/radiance_home_fast"
     export RAD_FAST_MODE=1
+    export RAD_FLASH_OVERLAP="${RAD_FLASH_OVERLAP:-0}"
     export RAD_MOE_DEC_SK="${RAD_MOE_DEC_SK:-0}"
     export RAD_USEL="${RAD_USEL:-0}"
     export RAD_WHT6_STAGES="${RAD_WHT6_STAGES:-0}"
